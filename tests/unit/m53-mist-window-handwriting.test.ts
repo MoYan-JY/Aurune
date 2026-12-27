@@ -3,12 +3,11 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createSeededRng } from '../../apps/renderer/src/stage/core/layoutPacker';
 import {
+  glyphField,
   handwriteGlyph,
   polylineLength,
   traceGlyphStrokes,
-  type TracedGlyph,
 } from '../../apps/renderer/src/stage/modes/cinema/handwriting';
 import {
   LIGHT_FLOATS,
@@ -30,6 +29,7 @@ import {
   viewsAt,
   writeLine,
   type TimedChar,
+  type WrittenGlyph,
 } from '../../apps/renderer/src/stage/modes/cinema/mistWindowScene';
 
 const N = 120;
@@ -47,7 +47,12 @@ const span = (s: Array<{ x: number; y: number }>) => ({
 const timed = (text: string, from = 1, per = 0.3): TimedChar[] =>
   Array.from(text).map((char, i) => ({ char, startSec: from + i * per, endSec: from + (i + 1) * per }));
 
-const cross = traceGlyphStrokes(bitmap([[18, 54, 102, 64], [55, 16, 65, 104]]), N, EM);
+const crossInk = bitmap([[18, 54, 102, 64], [55, 16, 65, 104]]);
+const cross = traceGlyphStrokes(crossInk, N, EM);
+const crossGlyph = (): WrittenGlyph => {
+  const strokes = handwriteGlyph(cross);
+  return { strokes, field: glyphField(crossInk, N, EM, strokes) };
+};
 
 describe('霜窗笔迹 · strokes read from a glyph', () => {
   it('reads 十 as two strokes, the flat one first, each in writing direction', () => {
@@ -78,24 +83,65 @@ describe('霜窗笔迹 · strokes read from a glyph', () => {
 });
 
 describe('霜窗笔迹 · the hand', () => {
-  it('writes one stroke after another and never twice the same way', () => {
-    const a = handwriteGlyph(cross, createSeededRng(1));
-    const again = handwriteGlyph(cross, createSeededRng(1));
-    const other = handwriteGlyph(cross, createSeededRng(2));
-    expect(again).toEqual(a);
-    expect(other.strokes[0].points).not.toEqual(a.strokes[0].points);
+  it('writes one stroke after another, with the finger off the glass in between', () => {
+    const strokes = handwriteGlyph(cross);
+    expect(handwriteGlyph(cross)).toEqual(strokes);
     let t = 0;
-    for (const s of a.strokes) {
-      expect(s.from).toBeGreaterThanOrEqual(t - 1e-9);
+    for (const s of strokes) {
+      expect(s.from).toBeGreaterThanOrEqual(t);
       expect(s.to).toBeGreaterThan(s.from);
       t = s.to;
     }
+    expect(strokes[1].from).toBeGreaterThan(strokes[0].to);
     expect(t).toBeCloseTo(1, 6);
   });
 
+  it('shows the real letterform, uncovered in writing order', () => {
+    const { data } = crossGlyph().field!;
+    const at = (x: number, y: number) => ({ deep: data[(y * N + x) * 2], when: data[(y * N + x) * 2 + 1] });
+    let wrong = 0;
+    // Everything but the outline itself, which an even hand may move by a pixel or two
+    for (let y = 3; y < N - 3; y++)
+      for (let x = 3; x < N - 3; x++) {
+        const around = [-3, 0, 3].flatMap((oy) => [-3, 0, 3].map((ox) => crossInk[(y + oy) * N + x + ox]));
+        if (around.every((v) => v === around[0]) && at(x, y).deep >= 128 !== (around[0] === 1)) wrong++;
+      }
+    expect(wrong).toBe(0);
+    // Flat stroke from left to right, then the other one from top to bottom
+    const order = [at(24, 59), at(60, 59), at(98, 59), at(60, 22), at(60, 98)].map((p) => p.when);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(new Set(order).size).toBe(order.length);
+  });
+
+  it('evens out characters that a font draws much heavier than the others', () => {
+    const heavy = bitmap([[18, 48, 102, 70], [49, 16, 71, 104]]);
+    const strokes = handwriteGlyph(traceGlyphStrokes(heavy, N, EM));
+    const inked = (d: Uint8Array) => d.reduce((s, v, i) => s + (i % 2 === 0 && v >= 128 ? 1 : 0), 0);
+    expect(inked(glyphField(heavy, N, EM, strokes).data)).toBeLessThan(heavy.reduce((s, v) => s + v, 0) * 0.94);
+  });
+
+  it('keeps a long tapering stroke a stroke: 撇 is not a dot', () => {
+    const ink = new Uint8Array(N * N);
+    for (let y = 20; y < 100; y++) {
+      const mid = 85 - (y - 20) * 0.35 - ((y - 20) * (y - 20)) / 220;
+      const r = 7 * (1 - (y - 20) / 95);
+      for (let x = 0; x < N; x++) if (Math.abs(x - mid) <= r) ink[y * N + x] = 1;
+    }
+    const [s, ...rest] = traceGlyphStrokes(ink, N, EM).strokes;
+    expect(rest).toHaveLength(0);
+    expect(polylineLength(s)).toBeGreaterThan(Math.hypot(s[0].x - s[s.length - 1].x, s[0].y - s[s.length - 1].y) * 1.01);
+    expect(s[0].r!).toBeGreaterThan(s[s.length - 1].r!);
+  });
+
+  it('never sets the same character twice in quite the same way', () => {
+    const [a, b] = writeLine(placeLine(timed('十十'), 0, 1280, 720, 1), 0, crossGlyph).marks;
+    expect(a.field.data).toEqual(b.field.data);
+    const shape = (m: number[]) => m.slice(2).map((v) => v / Math.hypot(m[2], m[3]));
+    expect(shape(a.m)).not.toEqual(shape(b.m));
+  });
+
   it('follows the voice: nothing before a character starts, slower for held notes, never faster than a hand', () => {
-    const trace = (): TracedGlyph => cross;
-    const line = writeLine(placeLine(timed('十十十', 2, 0.05), 0, 1280, 720, 1), 0, trace);
+    const line = writeLine(placeLine(timed('十十十', 2, 0.05), 0, 1280, 720, 1), 0, crossGlyph);
     const at = (i: number, k: number) => line.segments[i * SEGMENT_FLOATS + k];
     let first = Infinity;
     let last = 0;
@@ -106,7 +152,7 @@ describe('霜窗笔迹 · the hand', () => {
     }
     expect(first).toBeCloseTo(2, 5);
     expect(last).toBeGreaterThan(2.1 + 0.35);
-    const held = writeLine(placeLine(timed('十', 0, 1), 0, 1280, 720, 1), 0, trace);
+    const held = writeLine(placeLine(timed('十', 0, 1), 0, 1280, 720, 1), 0, crossGlyph);
     expect(held.segments[(held.count - 1) * SEGMENT_FLOATS + 7]).toBeCloseTo(1, 3);
   });
 });
@@ -243,6 +289,16 @@ describe('霜窗笔迹 · rain and what is outside', () => {
     expect(inner).toContain('u_outside');
     const plain = readFileSync(resolve(process.cwd(), 'apps/renderer/src/stage/modes/cinema/mistWindowFallback.ts'), 'utf8');
     expect(plain.indexOf('f.dropCount')).toBeLessThan(plain.indexOf('ctx.drawImage(layer'));
+  });
+
+  it('ships its pen hand with the licence that lets it be shipped', () => {
+    const read = (p: string) => readFileSync(resolve(process.cwd(), p), 'utf8');
+    expect(read('apps/renderer/src/stage/modes/cinema/MistWindowInkMode.tsx')).toContain('\'"AuruneHandwriting", ');
+    expect(read('apps/renderer/src/styles/global.css')).toMatch(/'AuruneHandwriting';\s+src: url\('\.\.\/assets\/fonts\/LongCang-Regular\.woff2'\)/);
+    expect(readFileSync(resolve(process.cwd(), 'apps/renderer/src/assets/fonts/LongCang-Regular.woff2')).subarray(0, 4).toString()).toBe('wOF2');
+    for (const p of ['apps/renderer/src/assets/fonts/OFL.txt', 'THIRD-PARTY-LICENSES.txt']) {
+      for (const name of ['Long Cang', 'Ma Shan Zheng', 'ZCOOL KuaiLe', 'SIL OPEN FONT LICENSE']) expect(read(p), p).toContain(name);
+    }
   });
 
   it('stays repeatable for video export', () => {

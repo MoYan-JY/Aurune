@@ -16,6 +16,11 @@ export const MOD_IMPORTED_STORAGE_KEY = 'aurune:mod-imported-tracks:v1';
 export const playerRuntime = {
   audioEngine: null as AudioCraftEngine | null,
   lastSavedPosTs: 0,
+  /** Track the external Hi-Fi player has loaded; its clock belongs to this track only. */
+  hifiTrackId: null as string | null,
+  /** Playback epoch whose Hi-Fi session ended (system sleep, player exit) while its position is still the valid one. */
+  hifiHeldEpoch: -1,
+  lastHiFiPublishTs: 0,
   lastSmtcTrackId: '',
   lastSmtcDurationSec: 0,
   lastSmtcSyncedPosSec: 0,

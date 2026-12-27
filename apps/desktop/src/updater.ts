@@ -64,12 +64,12 @@ const SELF_HOST_URL_HOST = (() => {
   }
 })();
 
-function isProxyRefusedError(err: unknown): boolean {
+export function isProxyRefusedError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? '');
   return /ERR_PROXY_CONNECTION_FAILED|PROXY_CONNECTION_FAILED|proxy.*ECONNREFUSED|ECONNREFUSED.*127\.0\.0\.1/i.test(msg);
 }
 
-async function readChunkWithIdleTimeout(
+export async function readChunkWithIdleTimeout(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   idleTimeoutMs: number,
   outerSignal?: AbortSignal

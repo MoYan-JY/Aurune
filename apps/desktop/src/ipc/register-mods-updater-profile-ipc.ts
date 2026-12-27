@@ -179,6 +179,70 @@ export function registerModsUpdaterProfileIpcHandlers(ctx: DesktopIpcContext): v
   ipcMain.handle('melomod:getBridgeLogs', (_ev, modId: string) =>
     ctx.getModBridgeSupervisor()?.getBridgeLogs(modId) ?? []
   );
+
+  // Portable runtimes for Mod companion services
+  const getRequiredPythonRange = (modId?: string): string | undefined =>
+    ctx.getMeloModMgr().list().mods.find((m) => m.id === modId)?.manifest.companionBridge?.pythonVersionRange;
+
+  ipcMain.handle('melomod:getManagedRuntimes', () => ctx.getModRuntimeMgr()?.listManagedRuntimes() ?? []);
+  ipcMain.handle(
+    'melomod:installRuntime',
+    async (_ev, req?: { runtime?: string; versionRange?: string; modId?: string }) => {
+      const mgr = ctx.getModRuntimeMgr();
+      if (!mgr || req?.runtime !== 'python') return { ok: false, error: '不支持的运行环境' };
+      const modId = typeof req.modId === 'string' ? req.modId : undefined;
+      // What an installed Mod needs is read from its manifest, not from the page.
+      const versionRange = modId
+        ? getRequiredPythonRange(modId)
+        : typeof req.versionRange === 'string'
+          ? req.versionRange
+          : undefined;
+      return mgr.installRuntime({ runtime: 'python', versionRange, modId });
+    }
+  );
+  ipcMain.handle('melomod:cancelRuntimeInstall', () => ({
+    ok: ctx.getModRuntimeMgr()?.cancelInstall() ?? false,
+  }));
+  ipcMain.handle(
+    'melomod:selectCustomRuntimePath',
+    async (_ev, req?: { runtime?: string; modId?: string; clear?: boolean }) => {
+      const mgr = ctx.getModRuntimeMgr();
+      if (!mgr || req?.runtime !== 'python') return { ok: false, error: '不支持的运行环境' };
+      const modId = typeof req.modId === 'string' ? req.modId : undefined;
+      if (req.clear === true) {
+        mgr.clearCustomExecutablePath('python');
+        if (modId) void ctx.getModBridgeSupervisor()?.restartModBridge(modId);
+        return { ok: true, path: null };
+      }
+      const mainWindow = ctx.getMainWindow();
+      if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '主窗口不可用' };
+      const picked = await dialog.showOpenDialog(mainWindow, {
+        title: '选择本机 Python 解释器',
+        properties: ['openFile', 'dontAddToRecent'],
+        filters: process.platform === 'win32' ? [{ name: 'Python 解释器', extensions: ['exe'] }] : undefined,
+      });
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return { ok: false, cancelled: true, error: '已取消选择' };
+      }
+      const res = await mgr.setCustomExecutablePath('python', picked.filePaths[0], getRequiredPythonRange(modId));
+      if (res.ok) void ctx.getModBridgeSupervisor()?.restartBridgesAwaitingRuntime(modId);
+      return res;
+    }
+  );
+  ipcMain.handle('melomod:removeManagedRuntime', async (_ev, req?: { runtime?: string; version?: string }) => {
+    const mgr = ctx.getModRuntimeMgr();
+    if (!mgr || req?.runtime !== 'python') return { ok: false, error: '不支持的运行环境' };
+    const sup = ctx.getModBridgeSupervisor();
+    const stopped = (await sup?.stopBridgesUsingManagedRuntime()) ?? [];
+    const res = await mgr.removeManagedRuntime(
+      'python',
+      typeof req.version === 'string' ? req.version : undefined
+    );
+    // They report the missing interpreter, or continue on a Python installed in the meantime.
+    for (const modId of stopped) void sup?.restartModBridge(modId);
+    return res;
+  });
+
   ipcMain.handle('melomod:setSafeMode', async (_ev, safeMode: boolean) => {
     const res = ctx.getMeloModMgr().setSafeMode(safeMode);
     void ctx.getModBridgeSupervisor()?.syncAll();
@@ -245,6 +309,7 @@ export function registerModsUpdaterProfileIpcHandlers(ctx: DesktopIpcContext): v
       ctx.getWallpaperCtrl()?.dispose();
       ctx.getHifiCtrl()?.stop();
       ctx.getNativeCtrl()?.dispose();
+      ctx.getModRuntimeMgr()?.cancelAll();
       ctx.getModBridgeSupervisor()?.stopAll(true);
       if (ctx.getCoreProc()) {
         await Promise.race([
@@ -284,6 +349,7 @@ export function registerModsUpdaterProfileIpcHandlers(ctx: DesktopIpcContext): v
       ctx.getVideoExportCtrl()?.cancel();
       ctx.getHifiCtrl()?.stop();
       ctx.getNativeCtrl()?.dispose();
+      ctx.getModRuntimeMgr()?.cancelAll();
       ctx.getModBridgeSupervisor()?.stopAll(true);
       if (ctx.getCoreProc()) {
         await Promise.race([

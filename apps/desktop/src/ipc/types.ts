@@ -17,6 +17,7 @@ import type { VideoExportController } from '../video-export.js';
 import type { AudioTranscodeCache } from '../transcode.js';
 import type { MeloModManager } from '../melomod-loader.js';
 import type { ModCompanionBridgeSupervisor } from '../mod-bridge-supervisor.js';
+import type { ModRuntimeManager } from '../mod-runtime-manager.js';
 import type { MeloUpdaterController } from '../updater.js';
 
 export type CoreCallFn = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
@@ -47,6 +48,7 @@ export interface DesktopIpcContext {
   getTranscodeCache: () => AudioTranscodeCache;
   getMeloModMgr: () => MeloModManager;
   getModBridgeSupervisor: () => ModCompanionBridgeSupervisor | undefined;
+  getModRuntimeMgr: () => ModRuntimeManager | undefined;
   getUpdaterCtrl: () => MeloUpdaterController;
   getApprovedExternalFfmpegPath: () => string | null;
   setApprovedExternalFfmpegPath: (binPath: string | null) => void;

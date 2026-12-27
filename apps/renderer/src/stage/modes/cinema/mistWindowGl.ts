@@ -8,7 +8,8 @@
  * All positions handed in are CSS pixels with y pointing down.
  */
 
-import { LIGHT_FLOATS, SEGMENT_FLOATS, VIEWS, type ViewKind } from './mistWindowScene';
+import type { GlyphField } from './handwriting';
+import { LIGHT_FLOATS, SEGMENT_FLOATS, VIEWS, type GlyphMark, type ViewKind } from './mistWindowScene';
 
 /** Floats per drop: x y radius stretch seed alpha */
 export const DROP_FLOATS = 6;
@@ -23,7 +24,7 @@ export interface MistFrame {
   /** Colour the mist takes on from outside */
   tint: readonly [number, number, number];
   /** Finger strokes, one entry per line still on the glass */
-  lines: Array<{ key: string; segments: Float32Array; count: number; nowSec: number; clear: number }>;
+  lines: Array<{ marks: GlyphMark[]; segments: Float32Array; count: number; nowSec: number; clear: number }>;
   /** Tracks of running water, same layout as finger segments: channel 1 on the inner face, 2 on the outer */
   trails: Float32Array;
   trailCount: number;
@@ -207,6 +208,25 @@ void main(){
   o = v_ch<.5 ? vec4(k,0.,0.,1.) : v_ch<1.5 ? vec4(0.,k,0.,1.) : vec4(0.,0.,k,1.);
 }`;
 
+const GLYPH_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec2 a_p;
+uniform vec2 u_size; uniform vec2 u_at; uniform vec4 u_m; uniform float u_span;
+out vec2 v_t;
+void main(){
+  vec2 p = a_p*.5*u_span, c = (u_at + u_m.xy*p.x + u_m.zw*p.y)/u_size;
+  v_t = a_p*.5+.5;
+  gl_Position = vec4(c.x*2.-1.,1.-c.y*2.,0.,1.);
+}`;
+/** The same scale as the strokes: .5 at the edge of the letterform. A part opens from its middle as the finger passes. */
+const GLYPH_FS = `#version 300 es
+precision highp float;
+in vec2 v_t; uniform sampler2D u_tex; uniform float u_done, u_soft, u_clear; out vec4 o;
+void main(){
+  vec2 g = texture(u_tex,v_t).rg;
+  o = vec4(g.r*smoothstep(g.g-u_soft*.35,g.g+u_soft,u_done)*u_clear,0.,0.,1.);
+}`;
+
 const DROP_VS = `#version 300 es
 precision highp float;
 layout(location=0) in vec2 a_p;
@@ -363,6 +383,7 @@ export class MistWindowRenderer {
   private quad: WebGLBuffer;
   private buffers = new Map<string, { vao: WebGLVertexArrayObject; buf: WebGLBuffer; data: Float32Array | null }>();
   private targets = new Map<string, Target>();
+  private glyphs = new Map<GlyphField, WebGLTexture>();
   private beadsKey = '';
   lost = false;
 
@@ -390,9 +411,29 @@ export class MistWindowRenderer {
     this.program('light', LIGHT_VS, LIGHT_FS);
     this.program('blur', QUAD, BLUR_FS);
     this.program('segment', SEG_VS, SEG_FS);
+    this.program('glyph', GLYPH_VS, GLYPH_FS);
     this.program('drop', DROP_VS, DROP_FS);
     this.program('outside', QUAD, OUTSIDE_FS);
     this.program('scene', QUAD, SCENE_FS);
+  }
+
+  private glyph(field: GlyphField): WebGLTexture {
+    const gl = this.gl;
+    let tex = this.glyphs.get(field);
+    if (tex) return tex;
+    if (this.glyphs.size >= 160) {
+      const [old, gone] = this.glyphs.entries().next().value!;
+      gl.deleteTexture(gone);
+      this.glyphs.delete(old);
+    }
+    tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, field.n, field.n, 0, gl.RG, gl.UNSIGNED_BYTE, field.data);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]])
+      gl.texParameteri(gl.TEXTURE_2D, k, v);
+    this.glyphs.set(field, tex);
+    return tex;
   }
 
   private onLost = (ev: Event) => {
@@ -573,16 +614,27 @@ export class MistWindowRenderer {
     gl.enable(gl.BLEND);
     gl.blendEquation(gl.MAX);
     gl.blendFunc(gl.ONE, gl.ONE);
-    u = this.use('segment');
+    u = this.use('glyph');
     gl.uniform2f(u('u_size'), f.w, f.h);
-    f.lines.forEach((line, i) => {
-      if (line.count === 0 || line.clear <= 0.01) return;
-      gl.uniform1f(u('u_now'), line.nowSec);
+    for (const line of f.lines) {
       gl.uniform1f(u('u_clear'), line.clear);
-      this.instances(`line${i}`, [4, 4, 2], line.segments, line.count * SEGMENT_FLOATS, true);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, line.count);
-    });
+      for (const mark of line.marks) {
+        if (line.nowSec <= mark.t0 || line.clear <= 0.01) continue;
+        const long = Math.max(1e-3, mark.t1 - mark.t0);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.glyph(mark.field));
+        gl.uniform1i(u('u_tex'), 0);
+        gl.uniform1f(u('u_done'), (line.nowSec - mark.t0) / long);
+        gl.uniform1f(u('u_soft'), 0.05 / long);
+        gl.uniform1f(u('u_span'), mark.field.span);
+        gl.uniform2f(u('u_at'), mark.m[0], mark.m[1]);
+        gl.uniform4f(u('u_m'), mark.m[2], mark.m[3], mark.m[4], mark.m[5]);
+        this.fill();
+      }
+    }
     if (f.trailCount > 0) {
+      u = this.use('segment');
+      gl.uniform2f(u('u_size'), f.w, f.h);
       gl.uniform1f(u('u_now'), 1);
       gl.uniform1f(u('u_clear'), 1);
       this.instances('trails', [4, 4, 2], f.trails, f.trailCount * SEGMENT_FLOATS, false);

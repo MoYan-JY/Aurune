@@ -356,6 +356,11 @@ async function run() {
     'Double-click must reset lyric Y pan to 0'
   );
 
+  /** The old scene stays for a moment while it fades into the new one. */
+  const sceneSettled = async () => {
+    await win.waitForTimeout(80);
+    await win.waitForFunction(() => !document.querySelector('.mh-scene-slot.is-leaving'), null, { timeout: 8000 });
+  };
   const selectStagePreset = async (modeId) => {
     await win.click('[data-testid="stage-preset-picker-btn"]');
     await win.waitForSelector('[data-testid="stage-preset-popover"]');
@@ -363,6 +368,7 @@ async function run() {
       await win.click('[data-testid="stage-popover-tab-preset"]');
     }
     await win.click(`[data-testid="stage-preset-${modeId}"]`);
+    await sceneSettled();
   };
 
   // Switch 3D formation via clean popover -> Iconic Interstellar Blackhole Accretion!
@@ -767,11 +773,13 @@ async function run() {
   await win.waitForSelector('[data-testid="ai-env-action-banner"]', { timeout: 8000 });
   await win.click('[data-testid="ai-apply-journey-btn"]');
   await win.waitForTimeout(450);
+  await sceneSettled();
   const presetAfterAi = await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-preset');
   assert.equal(presetAfterAi, 'rain_pane', `AI Copilot 3.0 must switch stage to rain_pane, got ${presetAfterAi}`);
   await win.waitForSelector('[data-testid="ai-undo-btn"]', { timeout: 5000 });
   await win.click('[data-testid="ai-undo-btn"]');
   await win.waitForTimeout(400);
+  await sceneSettled();
   const presetAfterUndo = await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-preset');
   assert.equal(
     presetAfterUndo,
@@ -1230,6 +1238,8 @@ async function run() {
   // (5) Verify Stage Workbench supports Dual-Layer 8x11 tuning tab & Settings bottom shows Taskbar Widget (default ON) + Open-Source Licenses!
   await win.click('[data-testid="stage-workbench-btn"]');
   await win.waitForSelector('[data-testid="stage-workbench-modal"]', { timeout: 5000 });
+  // It remembers the page used last, which was the tuning one
+  await win.click('[data-testid="workbench-tab-pick"]');
   await win.click('[data-testid="workbench-arch-layered"]');
   await win.waitForSelector('[data-testid="workbench-lyric-lyric_movable_sundial"]', { timeout: 5000 });
   await win.click('[data-testid="workbench-lyric-lyric_movable_sundial"]');

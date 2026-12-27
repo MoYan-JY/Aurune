@@ -26,6 +26,7 @@ import mimetypes
 import os
 import re
 import socket
+import sys
 import tempfile
 import threading
 import time
@@ -34,6 +35,13 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 import urllib.error
 import urllib.request
+
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        if _stream and hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 DEFAULT_PORT = 28419
 CACHE_TTL_SEC = 1800

@@ -7,7 +7,7 @@
  */
 
 import { createSeededRng } from '../../core/layoutPacker';
-import { handwriteGlyph, type TracedGlyph } from './handwriting';
+import { strokeMoment, type GlyphField, type HandStroke, type InkPoint } from './handwriting';
 
 export const smooth01 = (x: number) => {
   const t = Math.max(0, Math.min(1, x));
@@ -125,7 +125,23 @@ export function placeLine(
 /** Floats per finger segment: ax ay bx by ra rb t0 t1 strength channel */
 export const SEGMENT_FLOATS = 10;
 
+/** A character as it is written: its strokes in order, and the letterform they uncover. */
+export interface WrittenGlyph {
+  strokes: HandStroke[];
+  field: GlyphField | null;
+}
+
+/** One letterform on the glass. `m` maps em to the pane: x, y, then the two columns of the matrix. */
+export interface GlyphMark {
+  field: GlyphField;
+  m: [number, number, number, number, number, number];
+  t0: number;
+  t1: number;
+}
+
 export interface WrittenLine {
+  marks: GlyphMark[];
+  /** The same writing as plain strokes, for where letterforms cannot be drawn */
   segments: Float32Array;
   count: number;
   /** Lower stroke ends where water may gather and run down */
@@ -137,51 +153,43 @@ export function writingWindow(startSec: number, endSec: number): [number, number
   return [startSec, startSec + Math.max(0.36, Math.min(1.25, endSec - startSec))];
 }
 
-export function writeLine(placed: readonly PlacedChar[], lineIdx: number, trace: (ch: string) => TracedGlyph | null): WrittenLine {
+export function writeLine(placed: readonly PlacedChar[], lineIdx: number, trace: (ch: string) => WrittenGlyph | null): WrittenLine {
   const data: number[] = [];
+  const marks: GlyphMark[] = [];
   const ends: WrittenLine['ends'] = [];
   placed.forEach((c, i) => {
     const glyph = trace(c.char);
     if (!glyph) return;
+    // The letterform stays as its author wrote it. Two 的 differ only the way they do on paper: a touch wider, taller, steeper.
     const rand = createSeededRng(lineIdx * 977 + i * 61 + (c.char.codePointAt(0) ?? 0));
-    const hand = handwriteGlyph(glyph, rand);
+    const lean = (rand() - 0.5) * 0.07;
+    const wide = 0.975 + rand() * 0.05;
+    const tall = 0.975 + rand() * 0.05;
     const [t0, t1] = writingWindow(c.startSec, c.endSec);
     const cos = Math.cos(c.angle) * c.size;
     const sin = Math.sin(c.angle) * c.size;
+    const m: GlyphMark['m'] = [c.x, c.y, wide * cos, wide * sin, -lean * cos - tall * sin, -lean * sin + tall * cos];
+    if (glyph.field) marks.push({ field: glyph.field, m, t0, t1 });
+    const px = (p: InkPoint) => m[0] + p.x * m[2] + p.y * m[4];
+    const py = (p: InkPoint) => m[1] + p.x * m[3] + p.y * m[5];
+    const radius = (p: InkPoint) => Math.max(1, (p.r ?? 0.03) * c.size);
     let low = { x: 0, y: -Infinity, atSec: 0, width: 0 };
-    for (const st of hand.strokes) {
-      const n = st.points.length;
-      const radius = (hand.width * c.size * (st.link ? 0.36 : 1)) / 2;
+    for (const st of glyph.strokes) {
+      const at = (f: number) => t0 + (t1 - t0) * strokeMoment(st, f);
       let run = 0;
-      const press = (f: number) =>
-        st.link ? 1 : (0.9 + 0.2 * Math.exp(-f * 9)) * (st.length > 0.34 ? 1 - 0.34 * smooth01((f - 0.72) / 0.28) : 1);
-      for (let k = 1; k < n; k++) {
+      for (let k = 1; k < st.points.length; k++) {
         const a = st.points[k - 1];
         const b = st.points[k];
-        const f0 = run / st.length;
+        const f0 = Math.min(1, run / st.length);
         run += Math.hypot(b.x - a.x, b.y - a.y);
-        const f1 = Math.min(1, run / st.length);
-        // Slow into the stroke, quick through the middle
-        const at = (f: number) => t0 + (t1 - t0) * (st.from + (st.to - st.from) * (f * 0.55 + smooth01(f) * 0.45));
-        data.push(
-          c.x + a.x * cos - a.y * sin,
-          c.y + a.x * sin + a.y * cos,
-          c.x + b.x * cos - b.y * sin,
-          c.y + b.x * sin + b.y * cos,
-          Math.max(1, radius * press(f0)),
-          Math.max(1, radius * press(f1)),
-          at(f0),
-          at(f1),
-          st.link ? 0.62 : 1,
-          0
-        );
-        const y = data[data.length - SEGMENT_FLOATS + 3];
-        if (!st.link && k === n - 1 && y > low.y) low = { x: data[data.length - SEGMENT_FLOATS + 2], y, atSec: at(1), width: radius * 2 };
+        data.push(px(a), py(a), px(b), py(b), radius(a), radius(b), at(f0), at(Math.min(1, run / st.length)), 1, 0);
       }
+      const last = st.points[st.points.length - 1];
+      if (py(last) > low.y) low = { x: px(last), y: py(last), atSec: at(1), width: Math.max(radius(last) * 2, c.size * 0.05) };
     }
     if (low.y > -Infinity) ends.push(low);
   });
-  return { segments: new Float32Array(data), count: data.length / SEGMENT_FLOATS, ends };
+  return { marks, segments: new Float32Array(data), count: data.length / SEGMENT_FLOATS, ends };
 }
 
 /** How open an earlier line still is: it stays readable for a while, then the breath on the glass closes over it. */

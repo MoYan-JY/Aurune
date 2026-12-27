@@ -1866,7 +1866,7 @@ export class WebBridge implements MeloHarborBridge {
     return this.hifiGetStatus();
   }
 
-  public async hifiCommand(_command: 'play' | 'pause' | 'seek' | 'stop', _value?: number) {
+  public async hifiCommand(_command: 'play' | 'pause' | 'seek' | 'stop' | 'fadeOut', _value?: number) {
     return this.hifiGetStatus();
   }
 

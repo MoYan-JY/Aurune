@@ -255,6 +255,27 @@ const api: MeloHarborBridge = {
       set?.delete(wrapped);
     };
   },
+  meloModGetManagedRuntimes: () => ipcRenderer.invoke('melomod:getManagedRuntimes'),
+  meloModInstallRuntime: (req) => ipcRenderer.invoke('melomod:installRuntime', req),
+  meloModCancelRuntimeInstall: (runtime) => ipcRenderer.invoke('melomod:cancelRuntimeInstall', runtime),
+  meloModSelectCustomRuntimePath: (req) => ipcRenderer.invoke('melomod:selectCustomRuntimePath', req),
+  meloModRemoveManagedRuntime: (req) => ipcRenderer.invoke('melomod:removeManagedRuntime', req),
+  onMeloModRuntimeInstallProgress: (listener) => {
+    let set = eventListeners.get('melomod:runtimeInstallProgress');
+    if (!set) {
+      set = new Set();
+      eventListeners.set('melomod:runtimeInstallProgress', set);
+    }
+    const wrapped = (payload: unknown) => {
+      if (payload && typeof payload === 'object') {
+        listener(payload as Parameters<typeof listener>[0]);
+      }
+    };
+    set.add(wrapped);
+    return () => {
+      set?.delete(wrapped);
+    };
+  },
   onMeloModOpenFile: (listener) => {
     let set = eventListeners.get('melomod:openFile');
     if (!set) {

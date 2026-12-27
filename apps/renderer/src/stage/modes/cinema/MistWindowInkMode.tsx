@@ -14,7 +14,7 @@ import {
   shouldSkipCinemaFrame,
   syncCanvasSize,
 } from './cinemaStageShared';
-import { traceGlyphStrokes, type TracedGlyph } from './handwriting';
+import { glyphField, handwriteGlyph, traceGlyphStrokes } from './handwriting';
 import { drawMistFallback } from './mistWindowFallback';
 import { DROP_FLOATS, MistWindowRenderer, type MistFrame } from './mistWindowGl';
 import {
@@ -36,19 +36,20 @@ import {
   type PlacedChar,
   type Runner,
   type TimedChar,
+  type WrittenGlyph,
   type WrittenLine,
 } from './mistWindowScene';
 
-/** The bundled brush face first: its skeleton is already half handwriting. The rest covers missing characters. */
+/** The bundled pen hand first. The rest covers characters it does not have, traditional ones above all. */
 const HANDWRITTEN_FONT_STACK =
-  '"AuruneCalligraphy", "STXingkai", "华文行楷", "STKaiti", "KaiTi", "楷体", "Segoe Script", "Bradley Hand", cursive';
+  '"AuruneHandwriting", "AuruneCalligraphy", "STXingkai", "华文行楷", "STKaiti", "KaiTi", "楷体", "Segoe Script", "Bradley Hand", cursive';
 
-const GRID = 120;
-const GRID_EM = 92;
+const GRID = 200;
+const GRID_EM = 150;
 const isLatinWord = (ch: string) => /[A-Za-z\u00c0-\u024f]/.test(ch);
 
 interface TracedChar {
-  glyph: TracedGlyph | null;
+  glyph: WrittenGlyph | null;
   /** Advance width in em */
   advance: number;
 }
@@ -81,11 +82,12 @@ function traceChar(ch: string, fontStack: string): TracedChar {
     ink[i] = 1;
     any = true;
   }
+  const strokes = any ? handwriteGlyph(traceGlyphStrokes(ink, GRID, GRID_EM, isLatinWord(ch))) : [];
   const out: TracedChar = {
-    glyph: any ? traceGlyphStrokes(ink, GRID, GRID_EM, isLatinWord(ch)) : null,
+    glyph: any ? { strokes, field: glyphField(ink, GRID, GRID_EM, strokes) } : null,
     advance: c.measureText(ch).width / GRID_EM,
   };
-  if (traceCache.size > 600) traceCache.delete(traceCache.keys().next().value as string);
+  if (traceCache.size > 400) traceCache.delete(traceCache.keys().next().value as string);
   traceCache.set(key, out);
   return out;
 }
@@ -339,7 +341,7 @@ export const MistWindowInkMode: React.FC<StageModeRendererProps> = (props) => {
           };
         };
         const put = (line: GlassLine, at: number, clear: number) => {
-          written.push({ key: line.key, segments: line.segments, count: line.count, nowSec: at, clear });
+          written.push({ marks: line.marks, segments: line.segments, count: line.count, nowSec: at, clear });
           if (clear > 0.4) for (const d of line.drips) drawRunner(d, at, 4, 1);
         };
         if (activeIdx < 0) {

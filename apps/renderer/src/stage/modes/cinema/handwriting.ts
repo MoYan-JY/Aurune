@@ -5,8 +5,9 @@
  *
  * 1. `traceGlyphStrokes` thins the glyph to a skeleton, reads it as a graph, and joins the branches that run
  *    straight through a crossing, so 十 is two strokes and not four.
- * 2. `handwriteGlyph` bends those strokes by one person's habits: slant, rising horizontals, rounded corners,
- *    uneven size, and a light drag line where the finger does not quite leave the glass.
+ * 2. `handwriteGlyph` spreads the writing time over those strokes.
+ * 3. `glyphField` gives every part of the real letterform the moment at which the finger gets there. What is seen
+ *    is always the outline its author drew; the strokes only decide the order in which it appears.
  *
  * Everything is a pure function of its arguments. Units are em, origin at the glyph centre, y down.
  */
@@ -14,6 +15,8 @@
 export interface InkPoint {
   x: number;
   y: number;
+  /** Half the width of the ink here; known once a glyph has been traced */
+  r?: number;
 }
 
 export interface TracedGlyph {
@@ -28,14 +31,6 @@ export interface HandStroke {
   /** Where the stroke starts and ends inside the character's writing time, 0..1 */
   from: number;
   to: number;
-  /** A drag line between two strokes: thinner and shallower */
-  link: boolean;
-}
-
-export interface HandGlyph {
-  strokes: HandStroke[];
-  /** Finger width that keeps a dense character open */
-  width: number;
 }
 
 const dist = (a: InkPoint, b: InkPoint) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -64,7 +59,7 @@ export function resample(points: readonly InkPoint[], count: number): InkPoint[]
     const b = points[seg];
     const len = dist(a, b);
     const f = len > 1e-9 ? Math.min(1, (target - before) / len) : 0;
-    out.push({ x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f });
+    out.push({ x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, ...(a.r !== undefined && b.r !== undefined ? { r: a.r + (b.r - a.r) * f } : null) });
   }
   return out;
 }
@@ -75,7 +70,7 @@ function smooth(points: InkPoint[], passes: number): InkPoint[] {
     cur = cur.map((p, i) =>
       i === 0 || i === cur.length - 1
         ? p
-        : { x: (cur[i - 1].x + 2 * p.x + cur[i + 1].x) / 4, y: (cur[i - 1].y + 2 * p.y + cur[i + 1].y) / 4 }
+        : { ...p, x: (cur[i - 1].x + 2 * p.x + cur[i + 1].x) / 4, y: (cur[i - 1].y + 2 * p.y + cur[i + 1].y) / 4 }
     );
   }
   return cur;
@@ -140,11 +135,11 @@ function thin(ink: Uint8Array, n: number): Uint8Array {
 }
 
 /** Distance to the edge of the ink, in pixels. */
-function inkDepth(ink: Uint8Array, n: number): Float32Array {
+function inkDepth(ink: Uint8Array, n: number, beyond = 0): Float32Array {
   const d = new Float32Array(n * n);
   for (let i = 0; i < d.length; i++) d[i] = ink[i] ? 1e3 : 0;
   const D = Math.SQRT2;
-  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= n || y >= n ? 0 : d[y * n + x]);
+  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= n || y >= n ? beyond : d[y * n + x]);
   for (let y = 0; y < n; y++)
     for (let x = 0; x < n; x++)
       if (d[y * n + x])
@@ -422,7 +417,7 @@ function dots(ink: Uint8Array, n: number, depth: Float32Array): { lines: InkPoin
       side0 = Math.max(side0, Math.abs(y * ax - x * ay));
     }
     // A small 口 or a hook is short too, but it is wider than its own ink is thick
-    if (side0 > thick * 1.45 + 1) continue;
+    if (side0 > thick * 1.45 + 1 || half > thick * 2.6) continue;
     for (const i of cells) isDot[i] = 1;
     half = Math.max(half - thick * 0.55, thick * 0.5);
     const side = ay < 0 || (ay === 0 && ax < 0) ? -1 : 1;
@@ -565,94 +560,112 @@ export function traceGlyphStrokes(ink: Uint8Array, n: number, em: number, latin 
     } else pieces.push(...joinTurns(splitCorners(line, em), em));
   }
   pieces = pieces.filter((s) => polylineLength(s) > em * 0.035);
-  const norm = pieces.map((s) => s.map((p) => ({ x: (p.x + 0.5 - n / 2) / em, y: (p.y + 0.5 - n / 2) / em })));
+  const norm = pieces.map((s) =>
+    s.map((p) => ({ x: (p.x + 0.5 - n / 2) / em, y: (p.y + 0.5 - n / 2) / em, r: Math.max(0.6, depth(p) - 0.5) / em }))
+  );
   const strokes = latin ? norm.sort((a, b) => box(a).x0 - box(b).x0) : orderStrokes(norm);
   return { strokes, length: strokes.reduce((sum, s) => sum + polylineLength(s), 0) };
 }
 
 // ------------------------------------------------------------------ the hand
 
-/** Smooth noise in -1..1 for bending a whole character. */
-const sway = (x: number, y: number, s: number) =>
-  (Math.sin(x * 3.1 + y * 2.3 + s) + Math.sin(y * 4.3 - x * 1.7 + s * 1.7)) / 2;
-
-/**
- * @param rand seeded generator, one per written character, so that two 的 in a line differ
- * @param loose 0 = careful, 1 = quick and sloppy
- */
-export function handwriteGlyph(glyph: TracedGlyph, rand: () => number, loose = 0.6): HandGlyph {
-  const phase = rand() * 6.28;
-  const lean = -(0.1 + rand() * 0.12) * (0.6 + loose * 0.6);
-  const rise = -(0.05 + rand() * 0.07);
-  const wide = 0.92 + rand() * 0.16;
-  const tall = 0.94 + rand() * 0.16;
-  const body = glyph.strokes.map((raw) => {
-    const len = polylineLength(raw);
-    const count = Math.max(4, Math.min(26, Math.round(len / 0.045) + 2));
-    const jx = (rand() - 0.5) * 0.045 * loose;
-    const jy = (rand() - 0.5) * 0.045 * loose;
-    const tilt = (rand() - 0.5) * 0.16 * loose;
-    const grow = 1 + (rand() - 0.35) * 0.16 * loose;
-    let cx = 0;
-    let cy = 0;
-    for (const p of raw) {
-      cx += p.x / raw.length;
-      cy += p.y / raw.length;
-    }
-    const pts = smooth(resample(raw, count), len > 0.3 ? 2 + Math.round(loose * 2) : 1).map((p) => {
-      let x = (p.x - cx) * grow;
-      let y = (p.y - cy) * grow;
-      const rx = x - y * tilt;
-      y = y + x * tilt;
-      x = rx + cx + jx + sway(p.x, p.y, phase) * 0.022 * loose;
-      y = y + cy + jy + sway(p.y, p.x, phase + 2) * 0.022 * loose;
-      return { x: x * wide + y * lean, y: y * tall + x * rise };
-    });
-    return pts;
+/** Spreads the time for one character over its strokes. Between two of them the finger is in the air. */
+export function handwriteGlyph(glyph: TracedGlyph): HandStroke[] {
+  const strokes: HandStroke[] = glyph.strokes.map((raw) => {
+    const count = Math.max(3, Math.min(40, Math.round(polylineLength(raw) / 0.028) + 2));
+    const points = smooth(resample(raw, count), 1);
+    return { points, length: polylineLength(points), from: 0, to: 0 };
   });
-  const width = Math.max(0.046, Math.min(0.088, 0.112 - glyph.length * 0.0095));
-  const strokes: HandStroke[] = [];
-  const lift = 0.16;
-  const cost: number[] = [];
-  body.forEach((pts, i) => {
-    if (i > 0) {
-      const a = strokes[strokes.length - 1].points;
-      const from = a[a.length - 1];
-      const gap = dist(from, pts[0]);
-      const before = a[a.length - 2] ?? from;
-      // The finger only drags on when the next stroke lies ahead and close
-      if (gap > 0.05 && gap < 0.36 && rand() < (0.12 + loose * 0.3) * Math.min(1, Math.max(0, 1.9 - glyph.length * 0.32))) {
-        const mid = {
-          x: (from.x + pts[0].x) / 2 + (from.x - before.x) * 0.9,
-          y: (from.y + pts[0].y) / 2 + (from.y - before.y) * 0.9,
-        };
-        const curve: InkPoint[] = [];
-        for (let k = 0; k <= 7; k++) {
-          const t = k / 7;
-          const u = 1 - t;
-          curve.push({
-            x: u * u * from.x + 2 * u * t * mid.x + t * t * pts[0].x,
-            y: u * u * from.y + 2 * u * t * mid.y + t * t * pts[0].y,
-          });
-        }
-        strokes.push({ points: curve, length: polylineLength(curve), from: 0, to: 0, link: true });
-        cost.push(polylineLength(curve) * 0.7);
-      } else cost.push(-(lift + gap * 0.35));
-    }
-    strokes.push({ points: pts, length: polylineLength(pts), from: 0, to: 0, link: false });
-    cost.push(0.1 + polylineLength(pts));
+  const pause = strokes.map((s, i) => {
+    if (i === 0) return 0;
+    const before = strokes[i - 1].points;
+    return 0.16 + dist(before[before.length - 1], s.points[0]) * 0.35;
   });
-  // Negative costs are the finger in the air: time passes, nothing is drawn
-  const total = cost.reduce((s, c) => s + Math.abs(c), 0) || 1;
+  const total = strokes.reduce((sum, s, i) => sum + pause[i] + 0.1 + s.length, 0) || 1;
   let t = 0;
-  let k = 0;
-  for (const c of cost) {
-    if (c >= 0) {
-      strokes[k].from = t / total;
-      strokes[k].to = (t + c) / total;
-      k++;
-    }
-    t += Math.abs(c);
+  strokes.forEach((s, i) => {
+    s.from = (t + pause[i]) / total;
+    t += pause[i] + 0.1 + s.length;
+    s.to = t / total;
+  });
+  return strokes;
+}
+
+/** How far along a character's writing time the finger is after the share `f` of a stroke: slow into it, then quick. */
+export function strokeMoment(s: HandStroke, f: number): number {
+  return s.from + (s.to - s.from) * (f * 0.55 + f * f * (3 - 2 * f) * 0.45);
+}
+
+/** The letterform itself, with the moment every part of it is written. */
+export interface GlyphField {
+  /** Side in pixels, and in em */
+  n: number;
+  span: number;
+  /** Two bytes per pixel: how deep inside the ink (128 at its edge), and when it is written (0..255 of the writing time) */
+  data: Uint8Array;
+}
+
+/** Distance in em over which the first byte runs from 0 to 255 */
+const FIELD_REACH = 0.07;
+/** Half the thickness of an even hand. A font is drawn one character at a time, and some came out much heavier. */
+const EVEN_HALF = 0.034;
+
+export function glyphField(ink: Uint8Array, n: number, em: number, strokes: readonly HandStroke[]): GlyphField {
+  const inside = inkDepth(ink, n);
+  const outside = inkDepth(ink.map((v) => 1 - v), n, 1e3);
+  const raw = new Float32Array(n * n);
+  let area = 0;
+  for (let i = 0; i < raw.length; i++) {
+    raw[i] = ink[i] ? inside[i] - 0.5 : 0.5 - outside[i];
+    area += ink[i];
   }
-  return { strokes, width };
+  const written = strokes.reduce((sum, s) => sum + s.length, 0) * em;
+  const half = written > 0 ? area / written / 2 / em : EVEN_HALF;
+  const even = Math.max(-0.014, Math.min(0.01, (EVEN_HALF - half) * 0.75));
+
+  // Pieces of the path, each with the moment the finger reaches it
+  const path: number[] = [];
+  for (const s of strokes) {
+    let run = 0;
+    s.points.forEach((p, k) => {
+      if (k > 0) run += dist(s.points[k - 1], p);
+      path.push(p.x * em + n / 2 - 0.5, p.y * em + n / 2 - 0.5, (p.r ?? 0) * em * 1.1 + 0.5, strokeMoment(s, s.length > 0 ? run / s.length : 0));
+    });
+  }
+  const moment = (x: number, y: number): number => {
+    let near = Infinity;
+    let when = 0;
+    for (let q = 0; q < path.length; q += 4) {
+      const dx = path[q] - x;
+      const dy = path[q + 1] - y;
+      const away = Math.max(0, Math.sqrt(dx * dx + dy * dy) - path[q + 2]);
+      // Where two strokes cross, the first one has already cleared the glass
+      if (away > near || (away === near && path[q + 3] >= when)) continue;
+      near = away;
+      when = path[q + 3];
+    }
+    return when;
+  };
+  // Two pixels of a hand's path are one moment
+  const cells = Math.ceil(n / 2);
+  const moments = new Float32Array(cells * cells).fill(-1);
+  const data = new Uint8Array(n * n * 2);
+  const at = (x: number, y: number) => raw[Math.max(0, Math.min(n - 1, y)) * n + Math.max(0, Math.min(n - 1, x))];
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      const i = y * n + x;
+      if (raw[i] < -em * FIELD_REACH) continue;
+      // The bitmap has steps, the outline has none
+      const d =
+        (at(x, y) * 4 + (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1)) * 2 +
+          at(x - 1, y - 1) + at(x + 1, y - 1) + at(x - 1, y + 1) + at(x + 1, y + 1)) / 16;
+      const k = 0.5 + (d / em + even) / FIELD_REACH;
+      if (k <= 0) continue;
+      const cell = (y >> 1) * cells + (x >> 1);
+      if (moments[cell] < 0) moments[cell] = moment((x | 1) - 0.5, (y | 1) - 0.5);
+      data[i * 2] = Math.round(Math.min(1, k) * 255);
+      data[i * 2 + 1] = Math.round(moments[cell] * 255);
+    }
+  }
+  return { n, span: n / em, data };
 }

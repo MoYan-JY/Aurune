@@ -4,13 +4,17 @@
 //   - Primary Self-Host (China Direct): https://aurune.pages.dev/dl  (via functions/dl/[[path]].js)
 //   - Custom Domain / Edge Worker:      https://dl.moyan-aurune.workers.dev (or custom domain)
 //
-// Strict allowlist: ONLY proxies MoYan-JY/Aurune GitHub Releases (never an open proxy!).
+// Strict allowlist: ONLY proxies MoYan-JY/Aurune GitHub Releases and the official portable Python
+// builds of astral-sh/python-build-standalone (never an open proxy!).
 // Streams response bodies directly with zero memory buffering (safe for 158MB+ installers),
 // preserves HTTP 206 Range resume headers, NEVER caches 404s or manifest/sig torn-read windows.
 
 const ALLOWED_REPO = 'MoYan-JY/Aurune';
 const SAFE_TAG_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const SAFE_FILE_RE = /^[A-Za-z0-9._-]{1,140}$/;
+const PYTHON_REPO = 'astral-sh/python-build-standalone';
+const PYTHON_TAG_RE = /^20\d{6}$/;
+const PYTHON_FILE_RE = /^cpython-3\.\d{1,2}\.\d{1,2}\+(20\d{6})-[a-z0-9_-]{1,60}-install_only_stripped\.tar\.gz$/;
 
 function isManifestOrSig(fileName) {
   const lower = String(fileName || '').toLowerCase();
@@ -43,6 +47,16 @@ export function resolveUpstreamUrl(pathname, options = {}) {
   if (latestMatch) {
     const file = safeDecodeSegment(latestMatch[1]);
     if (!file || !SAFE_FILE_RE.test(file) || file.includes('..')) return null;
+    if (/^runtime-catalog\.(?:json|sig)$/.test(file)) {
+      return {
+        upstreamUrl: `https://github.com/${ALLOWED_REPO}/releases/download/runtime-catalog-stable/${file}`,
+        fallbackUrls: [`https://github.com/${ALLOWED_REPO}/releases/latest/download/${file}`],
+        fileName: file,
+        isLatest: true,
+        stream: 'runtime-catalog',
+        parallelRaceFallback: false,
+      };
+    }
     const platform = /^(update-manifest|manifest-android|manifest-mac|manifest-ios)\.(json|sig)$/.exec(file)?.[1];
     const stream = platform && ({'update-manifest':'win','manifest-android':'android','manifest-mac':'mac','manifest-ios':'ios'})[platform];
     const encodedFile = encodeURIComponent(file);
@@ -80,6 +94,23 @@ export function resolveUpstreamUrl(pathname, options = {}) {
       fileName: file,
       isLatest: true,
       stream: 'mac',
+      parallelRaceFallback: false,
+    };
+  }
+
+  // Route: /runtime/python-standalone/<tag>/<file> -> official portable Python builds.
+  // Clients check the SHA-256 from the signed runtime catalog, so these files may be cached.
+  const pythonMatch = normalizedPath.match(/^\/runtime\/python-standalone\/([^/]+)\/([^/]+)$/);
+  if (pythonMatch) {
+    const tag = safeDecodeSegment(pythonMatch[1]);
+    const file = safeDecodeSegment(pythonMatch[2]);
+    if (!tag || !file || !PYTHON_TAG_RE.test(tag) || PYTHON_FILE_RE.exec(file)?.[1] !== tag) return null;
+    return {
+      upstreamUrl: `https://github.com/${PYTHON_REPO}/releases/download/${tag}/${encodeURIComponent(file)}`,
+      fallbackUrls: [],
+      fileName: file,
+      isLatest: false,
+      stream: null,
       parallelRaceFallback: false,
     };
   }
@@ -156,6 +187,8 @@ export async function handleMirrorRequest(request, options = {}) {
           latestMac: `${publicPrefix}/latest/manifest-mac.json`,
           latestAndroid: `${publicPrefix}/latest/manifest-android.json`,
           download: `${publicPrefix}/download/<tag>/<file>`,
+          latestRuntimeCatalog: `${publicPrefix}/latest/runtime-catalog.json`,
+          pythonRuntime: `${publicPrefix}/runtime/python-standalone/<tag>/<file>`,
         },
       },
       {

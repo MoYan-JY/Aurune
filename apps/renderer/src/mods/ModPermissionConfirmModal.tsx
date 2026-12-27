@@ -468,7 +468,8 @@ export const ModPermissionConfirmModal: React.FC<{
                           {' '}若缺失依赖，将在插件隔离目录执行 <code>pip install</code> 安装{' '}
                           <code>{companionBridge.pipPackages.join(', ')}</code>（会执行第三方包代码）。
                         </>
-                      )}
+                      )}{' '}
+                    若本机没有合适的 Python，启用后可在插件中心一键安装经官方签名校验的独立版本，不改动系统。
                     <br />
                     <strong>安全边界说明：</strong>该 Python 进程<strong>不受 Web Worker 沙箱限制</strong>，可访问当前系统用户权限范围内的本地文件与网络。
                     「安全模式」与禁用/卸载可阻止后续启动并尝试终止托管进程，但无法撤销进程运行期间已产生的系统副作用。

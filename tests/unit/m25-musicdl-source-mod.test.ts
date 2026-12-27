@@ -9,6 +9,7 @@ import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
   buildAuruneModArchive,
+  executeSafeModNetFetch,
   isAllowedModFetchUrl,
   isAllowedModLoopbackUrl,
   isAllowedModStreamUrl,
@@ -24,7 +25,13 @@ import {
   type ModWorkerLike,
 } from '../../packages/mod-runtime/src/index';
 import { MeloModManager } from '../../apps/desktop/src/melomod-loader';
-import { ModCompanionBridgeSupervisor } from '../../apps/desktop/src/mod-bridge-supervisor';
+import {
+  ModCompanionBridgeSupervisor,
+  getWindowsPythonCandidates,
+  isWindowsStorePythonStub,
+  parseWindowsPyLauncherList,
+  parseWindowsPythonRegistryOutput,
+} from '../../apps/desktop/src/mod-bridge-supervisor';
 import { LibraryDatabase } from '@meloharbor/library';
 
 const SDK_ROOT = path.resolve(process.cwd(), 'Aurune-Mod-SDK');
@@ -896,5 +903,207 @@ print(json.dumps({
         // ignore
       }
     }
+  });
+
+  it('REGRESSION: Windows Python auto-discovery (non-PATH/Registry/py -0p), multi-version range selection, and musicdl v1.2.6 win32/offline UX', async () => {
+    // 1. Windows Store stub filtering + py -0p & reg query parsing
+    expect(isWindowsStorePythonStub('C:\\Users\\HeNan\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe')).toBe(true);
+    expect(isWindowsStorePythonStub('C:\\Users\\HeNan\\AppData\\Local\\Programs\\Python\\Python312\\python.exe')).toBe(false);
+
+    const pyListOut = [
+      ' -V:3.12 *        C:\\Users\\HeNan\\AppData\\Local\\Programs\\Python\\Python312\\python.exe',
+      ' -V:3.9           C:\\Users\\HeNan\\AppData\\Local\\Programs\\Python\\Python39\\python.exe',
+      ' -3.11-64         D:\\Tools\\Python 3.11\\python.exe',
+    ].join('\r\n');
+    expect(parseWindowsPyLauncherList(pyListOut)).toEqual([
+      'C:\\Users\\HeNan\\AppData\\Local\\Programs\\Python\\Python312\\python.exe',
+      'C:\\Users\\HeNan\\AppData\\Local\\Programs\\Python\\Python39\\python.exe',
+      'D:\\Tools\\Python 3.11\\python.exe',
+    ]);
+
+    const regOut = [
+      'HKEY_CURRENT_USER\\SOFTWARE\\Python\\PythonCore\\3.9\\InstallPath',
+      '    (Default)    REG_SZ    C:\\Users\\HeNan\\AppData\\Local\\Programs\\Python\\Python39\\',
+      '    ExecutablePath    REG_SZ    C:\\Users\\HeNan\\AppData\\Local\\Programs\\Python\\Python39\\python.exe',
+      '',
+      'HKEY_CURRENT_USER\\SOFTWARE\\Python\\PythonCore\\3.12\\InstallPath',
+      '    (Default)    REG_SZ    C:\\Users\\HeNan\\AppData\\Local\\Programs\\Python\\Python312\\',
+      '    ExecutablePath    REG_SZ    C:\\Users\\HeNan\\AppData\\Local\\Programs\\Python\\Python312\\python.exe',
+    ].join('\r\n');
+    // Newer 3.12 sorted ahead of 3.9
+    expect(parseWindowsPythonRegistryOutput(regOut)).toEqual([
+      'C:\\Users\\HeNan\\AppData\\Local\\Programs\\Python\\Python312\\python.exe',
+      'C:\\Users\\HeNan\\AppData\\Local\\Programs\\Python\\Python39\\python.exe',
+    ]);
+
+    // Discovers LocalAppData Python even with empty/WindowsApps-only PATH and skips Store stub
+    const existingSet = new Set([
+      'c:\\users\\henan\\appdata\\local\\microsoft\\windowsapps\\python.exe',
+      'c:\\users\\henan\\appdata\\local\\programs\\python\\python312\\python.exe',
+      'c:\\users\\henan\\appdata\\local\\programs\\python\\python39\\python.exe',
+    ]);
+    const winCands = getWindowsPythonCandidates({
+      pathEnv: 'C:\\Windows\\system32;C:\\Users\\HeNan\\AppData\\Local\\Microsoft\\WindowsApps',
+      localAppData: 'C:\\Users\\HeNan\\AppData\\Local',
+      userProfile: 'C:\\Users\\HeNan',
+      programFiles: 'C:\\Program Files',
+      existsSync: (p) => existingSet.has(p.toLowerCase()),
+      readdirSync: (dir) =>
+        dir.toLowerCase() === 'c:\\users\\henan\\appdata\\local\\programs\\python'
+          ? ['Python39', 'Python312']
+          : [],
+    });
+    expect(winCands.some((c) => isWindowsStorePythonStub(c.bin))).toBe(false);
+    expect(winCands[0]?.bin).toBe('C:\\Users\\HeNan\\AppData\\Local\\Programs\\Python\\Python312\\python.exe');
+    expect(winCands[1]?.bin).toBe('C:\\Users\\HeNan\\AppData\\Local\\Programs\\Python\\Python39\\python.exe');
+
+    // 2. Multi-version range selection: skips Python 3.9.13 and selects Python 3.12.8; reports clear error when only 3.9.13 exists
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-m25-pyver-'));
+    try {
+      const mgr = new MeloModManager(tmp);
+      const pkgPath = path.join(tmp, 'pyver.aurunemod');
+      fs.writeFileSync(
+        pkgPath,
+        buildAuruneModArchive({
+          'manifest.json': JSON.stringify({
+            schemaVersion: 2,
+            apiVersion: '2.1',
+            id: 'pyver-range-mod',
+            name: 'PyVer Range Mod',
+            version: '1.0.0',
+            author: 'Test',
+            categories: ['source_provider'],
+            permissions: ['net:loopback'],
+            localBridgePorts: [29481],
+            companionBridge: {
+              runtime: 'python',
+              script: 'bridge/app.py',
+              port: 29481,
+              healthPath: '/api/health',
+              autoInstallDeps: false,
+              pythonVersionRange: '>=3.10,<3.15',
+              displayName: 'Python 版本筛选测试',
+            },
+            entry: 'entry.js',
+          }),
+          'entry.js': 'export default {};',
+          'bridge/app.py': 'print("ok")',
+        })
+      );
+      const imp = await mgr.importFromFileAsync(pkgPath, { approveNativeCompanion: true });
+      expect(imp.ok).toBe(true);
+
+      let onlyPy39 = true;
+      const statuses: ModCompanionBridgeStatus[] = [];
+      const sup = new ModCompanionBridgeSupervisor(mgr, (st) => statuses.push(st), {
+        isPortFree: async () => true,
+        execFileFn: async (bin, args) => {
+          if (args.includes('--version')) {
+            // The second interpreter each platform looks at; every other one is the old 3.9.
+            const secondBin =
+              process.platform === 'win32' ? 'py' : process.platform === 'darwin' ? '/usr/local/bin/python3' : 'python';
+            if (bin !== secondBin) {
+              return { ok: true, stdout: 'Python 3.9.13', stderr: '', code: 0 };
+            }
+            if (bin === secondBin) {
+              return onlyPy39
+                ? { ok: false, stdout: '', stderr: 'not found', code: 1 }
+                : { ok: true, stdout: 'Python 3.12.8', stderr: '', code: 0 };
+            }
+          }
+          return { ok: false, stdout: '', stderr: 'unexpected', code: 1 };
+        },
+      });
+
+      try {
+        await sup.startModBridge(imp.mod!);
+        const errSt = statuses.find((s) => s.state === 'error');
+        expect(errSt?.message).toContain('>=3.10,<3.15');
+        expect(errSt?.message).toContain('Python 3.9.13');
+        expect(sup.getBridgeLogs('pyver-range-mod').some((l) => l.includes('[python-error]'))).toBe(true);
+
+        // Now simulate installing Python 3.12.8 on py launcher -> supervisor selects 3.12.8 instead of failing on 3.9.13
+        onlyPy39 = false;
+        const startP = sup.restartModBridge('pyver-range-mod');
+        await new Promise((r) => setTimeout(r, 80));
+        sup.stopAll(true);
+        await startP;
+        expect(sup.getBridgeLogs('pyver-range-mod').some((l) => l.includes('已选用 Python 3.12.8'))).toBe(true);
+      } finally {
+        sup.stopAll(true);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // 3. executeSafeModNetFetch humanizes raw loopback `fetch failed`
+    const loopbackErr = await executeSafeModNetFetch({
+      req: { url: 'http://127.0.0.1:28419/api/health' },
+      validateUrl: (u) => ({ allowed: true, normalizedUrl: u }),
+      httpsFetch: async () => {
+        throw new Error('should not use httpsFetch');
+      },
+      loopbackFetch: async () => {
+        throw new TypeError('fetch failed');
+      },
+    });
+    expect(loopbackErr.ok).toBe(false);
+    expect(loopbackErr.error).toContain('本地桥接服务未连接');
+
+    // 4. musicdl-source-bridge v1.2.6 manifest & entry.js win32 desktop handling + companion status error display
+    const manifestRaw = JSON.parse(fs.readFileSync(path.join(MOD_DIR, 'manifest.json'), 'utf8'));
+    expect(manifestRaw.version).toBe('1.2.6');
+    expect(manifestRaw.companionBridge.pythonVersionRange).toBe('>=3.10,<3.15');
+
+    const entryCode = fs.readFileSync(path.join(MOD_DIR, 'entry.js'), 'utf8');
+    const runtime = new AuruneModRuntimeManager(
+      {
+        allowScriptMods: true,
+        getHostInfo: () => ({
+          appVersion: '3.4.8',
+          apiVersion: '2.1',
+          platform: 'win32',
+          locale: 'zh-CN',
+          accentHex: '#e6c37a',
+        }),
+        getBundle: async () => ({ ok: true, scriptCode: entryCode }),
+        getPlayerState: () => ({ isPlaying: false, currentTimeSec: 0, durationSec: 0, volume: 1, track: null }),
+        controlPlayer: () => {},
+        searchLibrary: async () => [],
+        getPlaylists: async () => [],
+        showToast: () => {},
+        storageGet: async () => null,
+        storageSet: async () => ({ ok: true }),
+        netFetch: async () => ({ ok: false, status: 0, bodyText: '', error: 'fetch failed' }),
+      },
+      { workerFactory: createVmWorkerFactory(), rpcTimeoutMs: 4000 }
+    );
+    const validated = validateAuruneModManifest(manifestRaw);
+    await runtime.syncMods(
+      [
+        {
+          id: 'musicdl-source-bridge',
+          manifest: validated.manifest!,
+          enabled: true,
+          installedAt: new Date().toISOString(),
+          sourceFileName: 'musicdl-source-bridge.aurunemod',
+          stageModeId: 'mod:musicdl-source-bridge',
+          runtimeFormat: 'archive_v2',
+          hasScript: true,
+          grantedPermissions: validated.manifest!.permissions,
+        },
+      ],
+      false
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    const navJson = JSON.stringify(runtime.getSnapshot().slots['nav.page'][0]?.node || {});
+    expect(navJson).toContain('桌面端启用 Mod 后由 Aurune 自动在后台启动');
+    expect(navJson).not.toContain('Web / 移动端请在本机运行');
+    expect(navJson).not.toContain('诊断信息：fetch failed');
+
+    await expect(runtime.searchSourceProvider('musicdl-source-bridge', '稻香')).rejects.toThrow(
+      /Python 3\.10/
+    );
+    runtime.terminateAll();
   });
 });

@@ -9,6 +9,14 @@
 }
 
 @font-face {
+  font-family: 'AuruneHandwriting';
+  src: url('../assets/fonts/LongCang-Regular.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
   font-family: 'AuruneRounded';
   src: url('../assets/fonts/ZCOOLKuaiLe-Regular.woff2') format('woff2');
   font-weight: 100 900;

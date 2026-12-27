@@ -2227,10 +2227,13 @@ export class AudioCraftEngine {
       if (!this.pausingFadeOut) {
         const activeRate = Number.isFinite(deck.audio.playbackRate) && deck.audio.playbackRate > 0 ? deck.audio.playbackRate : 1;
         const outLatencySec = this.computeOutputLatencySec();
-        playbackClock.update(cur, dur, isPlayingNow, false, {
-          playbackRate: activeRate,
-          outputLatencySec: outLatencySec,
-        });
+        // With Hi-Fi on, a silent deck must not pull the clock (and the lyrics) away from the external player's position
+        if (isPlayingNow || !this.settings.hifi?.enabled) {
+          playbackClock.update(cur, dur, isPlayingNow, false, {
+            playbackRate: activeRate,
+            outputLatencySec: outLatencySec,
+          });
+        }
       }
 
       // A-B Loop enforcement

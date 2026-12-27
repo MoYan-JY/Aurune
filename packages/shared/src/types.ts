@@ -1273,16 +1273,81 @@ export interface ModImportOptions {
   approveNativeCompanion?: boolean;
 }
 
+export type ModCompanionBridgeErrorCode =
+  | 'missing_python'
+  | 'incompatible_python'
+  | 'pip_install_failed'
+  | 'port_occupied'
+  | 'handshake_timeout'
+  | 'process_crashed';
+
+/** A signed, officially reviewed portable runtime that the desktop host can install on demand. */
+export interface ModRecommendedRuntimeOffer {
+  runtime: 'python';
+  version: string;
+  label: string;
+  sizeBytes: number;
+  canOneClickInstall: boolean;
+}
+
+export type ModRuntimeInstallPhase =
+  | 'fetching_catalog'
+  | 'downloading'
+  | 'verifying'
+  | 'extracting'
+  | 'self_checking'
+  | 'done'
+  | 'error'
+  | 'cancelled';
+
+export interface ModRuntimeInstallProgress {
+  runtime: 'python';
+  version: string;
+  modId?: string;
+  phase: ModRuntimeInstallPhase;
+  /** 0..100 within the whole installation. */
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  /** 'aurune.pages.dev' | '国内镜像源' | '官方源' */
+  activeSourceLabel?: string;
+  message: string;
+}
+
+export interface ModManagedRuntimeInfo {
+  runtime: 'python';
+  version: string;
+  executablePath: string;
+  installDir: string;
+  installedAt: string;
+  sizeBytes?: number;
+  /** Interpreter the user picked by hand, when one is saved. */
+  customPath?: string | null;
+}
+
 export interface ModCompanionBridgeStatus {
   modId: string;
   displayName: string;
-  state: 'idle' | 'installing' | 'starting' | 'running' | 'external' | 'stopped' | 'error';
+  state:
+    | 'idle'
+    | 'installing_runtime'
+    | 'installing'
+    | 'starting'
+    | 'running'
+    | 'external'
+    | 'stopped'
+    | 'error';
   port: number;
   pid?: number | null;
   instanceId?: string;
   managed?: boolean;
   message: string;
   updatedAt: number;
+  errorCode?: ModCompanionBridgeErrorCode;
+  actionHint?: 'install_runtime' | 'retry_bridge' | null;
+  recommendedRuntime?: ModRecommendedRuntimeOffer | null;
+  resolvedRuntimeSource?: 'host' | 'custom' | 'managed' | null;
+  resolvedRuntimeVersion?: string | null;
 }
 
 export interface MeloModManifest {

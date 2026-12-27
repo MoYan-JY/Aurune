@@ -453,13 +453,17 @@ export function registerAudioVocalIpcHandlers(ctx: DesktopIpcContext): void {
     return ctx.getHifiCtrl().probe(ctx.getApprovedExternalMpvPath());
   });
 
+  let hifiLoadSeq = 0;
   ipcMain.handle('hifi:loadAndPlay', async (_ev, trackId: string, startSec?: number) => {
     const hifiCtrl = ctx.getHifiCtrl();
+    const seq = ++hifiLoadSeq;
     const settings = await callCore<AppSettings>('settings:get');
     const resolved = await callCore<{ ok: boolean; sourcePathOrUrl?: string; error?: string }>(
       'hifi:resolveTrackSource',
       { trackId }
     );
+    // Finding an online source takes time: a song chosen meanwhile must not be replaced by this older one
+    if (seq !== hifiLoadSeq) return hifiCtrl.getStatus();
     if (!resolved.ok || !resolved.sourcePathOrUrl) {
       return {
         ...hifiCtrl.getStatus(),
@@ -476,9 +480,10 @@ export function registerAudioVocalIpcHandlers(ctx: DesktopIpcContext): void {
     });
   });
 
-  ipcMain.handle('hifi:command', (_ev, command: 'play' | 'pause' | 'seek' | 'stop', value?: number) =>
-    ctx.getHifiCtrl().command(command, value)
-  );
+  ipcMain.handle('hifi:command', (_ev, command: 'play' | 'pause' | 'seek' | 'stop' | 'fadeOut', value?: number) => {
+    if (command === 'stop') hifiLoadSeq += 1;
+    return ctx.getHifiCtrl().command(command, value);
+  });
 
   ipcMain.handle('audio:transcodeFallback', async (_ev, trackId: string) => {
     const info = await callCore<{ filePath: string | null }>('track:getLocalFilePath', { trackId });

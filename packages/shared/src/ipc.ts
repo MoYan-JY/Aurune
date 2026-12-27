@@ -23,8 +23,10 @@ import type {
   ModCompanionBridgeStatus,
   ModImportOptions,
   ModInspectResult,
+  ModManagedRuntimeInfo,
   ModNetFetchRequest,
   ModNetFetchResponse,
+  ModRuntimeInstallProgress,
   MeloScenePack,
   NavidromeConnectionStatus,
   NavidromeServerConfig,
@@ -413,7 +415,7 @@ export interface MeloHarborBridge {
   hifiProbeMpv: (customPath?: string) => Promise<HiFiRuntimeStatus>;
   hifiLoadAndPlay: (trackId: string, startSec?: number) => Promise<HiFiRuntimeStatus>;
   hifiCommand: (
-    command: 'play' | 'pause' | 'seek' | 'stop',
+    command: 'play' | 'pause' | 'seek' | 'stop' | 'fadeOut',
     value?: number
   ) => Promise<HiFiRuntimeStatus>;
 
@@ -492,6 +494,24 @@ export interface MeloHarborBridge {
   meloModRestartBridge?: (modId: string) => Promise<{ ok: boolean; error?: string }>;
   meloModGetBridgeLogs?: (modId: string) => Promise<string[]>;
   onMeloModBridgeStatus?: (cb: (status: ModCompanionBridgeStatus) => void) => () => void;
+  // Portable runtimes for Mod companion services (desktop only)
+  meloModGetManagedRuntimes?: () => Promise<ModManagedRuntimeInfo[]>;
+  meloModInstallRuntime?: (req: {
+    runtime: 'python';
+    versionRange?: string;
+    modId?: string;
+  }) => Promise<{ ok: boolean; runtime?: ModManagedRuntimeInfo; error?: string; cancelled?: boolean }>;
+  meloModCancelRuntimeInstall?: (runtime?: 'python') => Promise<{ ok: boolean }>;
+  meloModSelectCustomRuntimePath?: (req: {
+    runtime: 'python';
+    modId?: string;
+    clear?: boolean;
+  }) => Promise<{ ok: boolean; path?: string | null; version?: string; error?: string; cancelled?: boolean }>;
+  meloModRemoveManagedRuntime?: (req: {
+    runtime: 'python';
+    version?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onMeloModRuntimeInstallProgress?: (cb: (progress: ModRuntimeInstallProgress) => void) => () => void;
   onMeloModOpenFile?: (cb: (filePath: string) => void) => () => void;
 
   // MeloUpdater (v2.2.0): Unified Online Check & One-Click Update

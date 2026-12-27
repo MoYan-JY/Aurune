@@ -731,11 +731,17 @@ export async function executeSafeModNetFetch(options: {
       bodyText,
     };
   } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const isLoopback = isLoopbackTargetUrl(check.normalizedUrl);
+    const friendlyError =
+      isLoopback && /^(?:fetch failed|Failed to fetch|NetworkError|ECONNREFUSED)/i.test(rawMsg.trim())
+        ? '本地桥接服务未连接（127.0.0.1 端口无响应）'
+        : rawMsg;
     return {
       ok: false,
       status: 0,
       bodyText: '',
-      error: err instanceof Error ? err.message : String(err),
+      error: friendlyError,
     };
   } finally {
     clearTimeout(timer);

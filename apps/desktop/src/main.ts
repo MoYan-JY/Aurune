@@ -86,6 +86,7 @@ import { VideoExportController, isSafeFfmpegBinaryPath, saveFastMp4WithDurationF
 import { AudioTranscodeCache } from './transcode.js';
 import { MeloModManager } from './melomod-loader.js';
 import { ModCompanionBridgeSupervisor } from './mod-bridge-supervisor.js';
+import { ModRuntimeManager } from './mod-runtime-manager.js';
 import { MeloUpdaterController } from './updater.js';
 import {
   buildLocalFileUrl,
@@ -365,6 +366,7 @@ let videoExportCtrl: VideoExportController;
 let transcodeCache: AudioTranscodeCache;
 let meloModMgr: MeloModManager;
 let modBridgeSupervisor: ModCompanionBridgeSupervisor;
+let modRuntimeMgr: ModRuntimeManager;
 let updaterCtrl: MeloUpdaterController;
 let appBootstrapReady = false;
 let pendingSwapReadyMarkerPath: string | null = null;
@@ -1535,6 +1537,7 @@ function registerIpcHandlers(): void {
     getTranscodeCache: () => transcodeCache,
     getMeloModMgr: () => meloModMgr,
     getModBridgeSupervisor: () => modBridgeSupervisor,
+    getModRuntimeMgr: () => modRuntimeMgr,
     getUpdaterCtrl: () => updaterCtrl,
     getApprovedExternalFfmpegPath: () => approvedExternalFfmpegPath,
     setApprovedExternalFfmpegPath: (binPath) => {
@@ -1781,11 +1784,30 @@ app.whenReady().then(async () => {
     maxCacheBytes: 512 * 1024 * 1024,
   });
   meloModMgr = new MeloModManager(userDataDir, { secretVault: safeStorage });
-  modBridgeSupervisor = new ModCompanionBridgeSupervisor(meloModMgr, (status) => {
-    broadcastToMain('melomod:bridgeStatus', status);
+  modRuntimeMgr = new ModRuntimeManager(userDataDir, {
+    // Plain HTTP is only for automated tests, which run the unpackaged app.
+    allowLoopbackHttp: !app.isPackaged,
+    fetchImpl: (input, init) => net.fetch(input, init),
+    directFetchImpl: (input, init) => globalThis.fetch(input, init),
+    onProgress: (progress) => {
+      broadcastToMain('melomod:runtimeInstallProgress', progress);
+      modBridgeSupervisor?.applyRuntimeInstallProgress(progress);
+    },
+    onInstalled: (_runtime, modId) => {
+      void modBridgeSupervisor?.restartBridgesAwaitingRuntime(modId);
+    },
   });
+  modBridgeSupervisor = new ModCompanionBridgeSupervisor(
+    meloModMgr,
+    (status) => {
+      broadcastToMain('melomod:bridgeStatus', status);
+    },
+    {},
+    modRuntimeMgr
+  );
   process.on('exit', () => {
     try {
+      modRuntimeMgr?.cancelAll();
       modBridgeSupervisor?.stopAll(true);
     } catch {
       // ignore
@@ -2195,6 +2217,7 @@ app.whenReady().then(async () => {
     onQuitForInstall: () => {
       isQuitting = true;
       quitShutdownDone = true;
+      modRuntimeMgr?.cancelAll();
       modBridgeSupervisor?.stopAll(true);
       app.exit(0);
     },
@@ -2332,6 +2355,7 @@ app.on('before-quit', (e) => {
   videoExportCtrl?.cancel();
   wallpaperCtrl?.dispose();
   hifiCtrl?.stop();
+  modRuntimeMgr?.cancelAll();
   modBridgeSupervisor?.stopAll(true);
   // Destroy Tray icon SYNCHRONOUSLY before any async teardown so ZERO ghost icons ever remain!
   nativeCtrl?.dispose();
@@ -2356,6 +2380,7 @@ app.on('before-quit', (e) => {
 });
 
 app.on('will-quit', () => {
+  modRuntimeMgr?.cancelAll();
   modBridgeSupervisor?.stopAll(true);
   nativeCtrl?.dispose();
 });

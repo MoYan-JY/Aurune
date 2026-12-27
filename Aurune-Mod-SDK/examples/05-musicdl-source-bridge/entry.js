@@ -90,6 +90,47 @@ let availableCount = 0;
 let lastError = '';
 let activeBridgePort = null;
 let hostPlatform = 'desktop';
+let companionState = '';
+let companionMessage = '';
+let companionErrorCode = '';
+
+function isDesktopHost(platform) {
+  return platform === 'desktop' || platform === 'win32' || platform === 'darwin' || platform === 'linux';
+}
+
+function isInstallingOrStartingState(state) {
+  return state === 'installing' || state === 'installing_runtime' || state === 'starting';
+}
+
+function isRawNetworkFailure(msg) {
+  return /^(?:fetch failed|failed to fetch|networkerror|econnrefused|load failed|本地桥接服务未连接)/i.test(
+    String(msg || '').trim()
+  );
+}
+
+function formatBridgeOfflineError(rawErr, port) {
+  const raw = String(rawErr || '').trim();
+  if (
+    companionMessage &&
+    (companionState === 'error' || isInstallingOrStartingState(companionState))
+  ) {
+    return companionMessage;
+  }
+  if (!raw || isRawNetworkFailure(raw)) {
+    if (isDesktopHost(hostPlatform)) {
+      if (companionErrorCode === 'missing_python' || companionErrorCode === 'incompatible_python') {
+        return '未检测到兼容的 Python 3.10–3.14 环境，请在「设置 → 桌面与 AI → Mod 插件中心」点击「一键安装独立 Python」或「手动指定路径」';
+      }
+      return (
+        '本地桥接服务未就绪（127.0.0.1:' +
+        port +
+        '），请确认已安装 Python 3.10–3.14（推荐 3.12）并在 Mod 设置中点击「一键安装」或「重启后台」'
+      );
+    }
+    return '本地桥接服务未连接（127.0.0.1:' + port + '），请在本机运行 python bridge/musicdl_bridge.py --port ' + port;
+  }
+  return raw;
+}
 
 function getAllowedPorts(ctx) {
   const ports = ctx && ctx.manifest && Array.isArray(ctx.manifest.localBridgePorts)
@@ -227,24 +268,30 @@ function normalizeCandidate(item, baseUrl, preferProxy) {
 
 async function checkBridgeHealth(ctx) {
   const base = getBridgeBase(ctx);
+  const port = getBridgePort(ctx);
   try {
     const resp = await ctx.net.fetch(base + '/api/health', { timeoutMs: 4000 });
     if (!resp.ok) {
       bridgeOnline = false;
-      bridgeVersion = 'HTTP ' + resp.status;
-      lastError = resp.error || '桥接响应异常';
+      bridgeVersion = resp.status > 0 ? 'HTTP ' + resp.status : '未启动';
+      lastError = formatBridgeOfflineError(resp.error || '桥接响应异常', port);
       return false;
     }
     const data = JSON.parse(resp.bodyText);
     bridgeOnline = Boolean(data && data.ok);
     bridgeVersion = data && data.musicdlVersion ? 'musicdl v' + data.musicdlVersion : '已就绪';
     availableCount = Array.isArray(data && data.availableSources) ? data.availableSources.length : 0;
+    if (bridgeOnline) {
+      companionState = 'running';
+      companionMessage = '';
+      companionErrorCode = '';
+    }
     lastError = data && data.warning ? String(data.warning) : '';
     return bridgeOnline;
   } catch (err) {
     bridgeOnline = false;
     bridgeVersion = '未启动';
-    lastError = String(err instanceof Error ? err.message : err);
+    lastError = formatBridgeOfflineError(err instanceof Error ? err.message : err, port);
     return false;
   }
 }
@@ -253,6 +300,7 @@ async function runBridgeSearch(ctx, keyword, limitOverride, budgetOverride) {
   const q = String(keyword || '').trim();
   if (!q) return [];
   const base = getBridgeBase(ctx);
+  const port = getBridgePort(ctx);
   const activeSources = selectedSources.length > 0 ? selectedSources : SOURCE_PRESETS.cn_mainstream.sources;
   const limit = Number.isFinite(limitOverride) ? limitOverride : getLimitPerSource(ctx);
   const budgetParam = Number.isFinite(budgetOverride)
@@ -273,7 +321,13 @@ async function runBridgeSearch(ctx, keyword, limitOverride, budgetOverride) {
     : 22000;
   const resp = await ctx.net.fetch(url, { timeoutMs: fetchTimeout });
   if (!resp.ok) {
-    throw new Error(resp.error || '桥接服务未启动或检索失败（HTTP ' + resp.status + '）');
+    bridgeOnline = false;
+    const msg = formatBridgeOfflineError(
+      resp.error || (resp.status > 0 ? '桥接服务检索失败（HTTP ' + resp.status + '）' : ''),
+      port
+    );
+    lastError = msg;
+    throw new Error(msg);
   }
   const parsed = JSON.parse(resp.bodyText);
   if (!parsed || !Array.isArray(parsed.tracks)) {
@@ -301,9 +355,12 @@ async function renderPage(ctx) {
   }));
 
   const statusTone = bridgeOnline ? 'success' : 'warn';
-  const offlineHint =
-    hostPlatform === 'desktop'
-      ? '桥接未就绪（桌面端启用 Mod 后由 Aurune 自动在后台启动；若未安装 Python 3 请先安装）'
+  const offlineHint = isInstallingOrStartingState(companionState)
+    ? companionMessage || '正在后台准备独立运行环境并启动桥接服务…'
+    : isDesktopHost(hostPlatform)
+      ? companionErrorCode === 'missing_python' || companionErrorCode === 'incompatible_python'
+        ? '未检测到兼容的 Python 3.10–3.14 运行环境，请在「设置 → 桌面与 AI → Mod 插件中心」点击「一键安装独立 Python」或「手动指定路径」'
+        : '桥接未就绪（桌面端启用 Mod 后由 Aurune 自动在后台启动；若未安装 Python 3.10–3.14，可在 Mod 插件中心一键安装独立环境）'
       : '桥接未就绪（Web / 移动端请在本机运行 python bridge/musicdl_bridge.py --port ' + port + '）';
   const statusText = bridgeOnline
     ? '桥接在线 · ' + bridgeVersion + (availableCount > 0 ? '（' + availableCount + ' 个平台可用）' : '')
@@ -407,11 +464,17 @@ export default defineAuruneMod({
       if (Number.isInteger(st.port)) {
         activeBridgePort = st.port;
       }
-      if (st.state === 'running') {
+      companionState = typeof st.state === 'string' ? st.state : '';
+      companionMessage = st.message ? String(st.message) : '';
+      companionErrorCode = typeof st.errorCode === 'string' ? st.errorCode : '';
+      if (st.state === 'running' || st.state === 'external') {
         await checkBridgeHealth(ctx);
+      } else if (isInstallingOrStartingState(companionState)) {
+        bridgeOnline = false;
+        if (companionMessage) lastError = companionMessage;
       } else if (st.state === 'stopped' || st.state === 'error') {
         bridgeOnline = false;
-        if (st.message) lastError = String(st.message);
+        if (companionMessage) lastError = companionMessage;
       }
       await renderPage(ctx);
     });
@@ -473,8 +536,8 @@ export default defineAuruneMod({
       await ctx.ui.toast(
         ok
           ? 'Musicdl 本地桥接连接正常（' + bridgeVersion + ' · :' + getBridgePort(ctx) + '）'
-          : hostPlatform === 'desktop'
-            ? '未检测到本地桥接，可在设置中点击「重启后台」恢复'
+          : isDesktopHost(hostPlatform)
+            ? '未检测到本地桥接，请确认已安装 Python 3.10+（推荐 3.12）并在设置中点击「重启后台」'
             : '未检测到本地桥接，请先启动 musicdl_bridge.py',
         ok ? 'success' : 'warn'
       );

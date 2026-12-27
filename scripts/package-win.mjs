@@ -166,6 +166,9 @@ const ebConfig = {
     artifactName: `Aurune-${artifactVersionTag}-Windows-Portable.\${ext}`,
   },
   portable: {
+    // Every start unpacks into a folder of its own. With the default, one folder per build, a second
+    // start empties the folder the running copy still loads its scenes and pictures from.
+    unpackDirName: true,
     artifactName: `Aurune-${artifactVersionTag}-Portable.\${ext}`,
   },
   nsis: {

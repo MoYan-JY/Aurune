@@ -245,6 +245,11 @@ export class HiFiMpvController {
   private isPaused = true;
   private reqId = 1;
   private pendingSeekTimer: ReturnType<typeof setTimeout> | null = null;
+  private fadeTimer: ReturnType<typeof setInterval> | null = null;
+  /** `--keep-open` holds a finished song at its end instead of sending `end-file`. */
+  private eofReached = false;
+  private starting: Promise<boolean> | null = null;
+  private loadSeq = 0;
   private readonly onClock: (ev: HiFiClockEvent) => void;
   private readonly onStatus: (st: HiFiRuntimeStatus) => void;
   private readonly onTrackEnded: () => void;
@@ -294,6 +299,22 @@ export class HiFiMpvController {
     exclusiveMode: boolean;
     audioDevice?: string | null;
   }): Promise<boolean> {
+    // A second request while the player is still starting waits for it instead of starting another one
+    while (this.starting) await this.starting.catch(() => false);
+    const mine = this.startSession(options);
+    this.starting = mine;
+    try {
+      return await mine;
+    } finally {
+      if (this.starting === mine) this.starting = null;
+    }
+  }
+
+  private async startSession(options: {
+    customPath?: string | null;
+    exclusiveMode: boolean;
+    audioDevice?: string | null;
+  }): Promise<boolean> {
     const desiredDeviceKey =
       process.platform === 'darwin'
         ? sanitizeCoreAudioDeviceName(options.audioDevice)
@@ -336,6 +357,8 @@ export class HiFiMpvController {
     this.child = child;
 
     child.on('exit', () => {
+      // A player stopped earlier may exit after its replacement has started; it must not tear that one down
+      if (this.child !== child) return;
       this.child = null;
       this.socket?.destroy();
       this.socket = null;
@@ -363,6 +386,7 @@ export class HiFiMpvController {
         this.sendIpc(['observe_property', 3, 'pause']);
         this.sendIpc(['observe_property', 4, 'audio-params']);
         this.sendIpc(['observe_property', 5, 'audio-delay']);
+        this.sendIpc(['observe_property', 6, 'eof-reached']);
         this.status = {
           ...this.status,
           active: true,
@@ -416,8 +440,13 @@ export class HiFiMpvController {
               this.lastDurSec = msg.data;
               this.emitClock();
             } else if (msg.name === 'pause' && typeof msg.data === 'boolean') {
+              // At the end of a song mpv plays out its buffer and then pauses by itself
+              const ended = msg.data && this.eofReached && !this.isPaused;
               this.isPaused = msg.data;
               this.emitClock(true);
+              if (ended) this.onTrackEnded();
+            } else if (msg.name === 'eof-reached') {
+              this.eofReached = msg.data === true;
             } else if (msg.name === 'audio-delay' && typeof msg.data === 'number' && Number.isFinite(msg.data)) {
               this.mpvAudioDelaySec = Math.max(-0.5, Math.min(1.0, msg.data));
               this.emitClock(false);
@@ -480,6 +509,7 @@ export class HiFiMpvController {
     audioDevice?: string | null;
   }): Promise<HiFiRuntimeStatus> {
     this.clearPendingSeekTimer();
+    const seq = ++this.loadSeq;
     const rawTarget = String(params.sourcePathOrUrl ?? '').trim();
     const isSafeHttp = /^https?:\/\//i.test(rawTarget);
     const isSafeLocalPath = path.isAbsolute(rawTarget) && !rawTarget.startsWith('-');
@@ -494,7 +524,10 @@ export class HiFiMpvController {
       exclusiveMode: params.exclusiveMode,
       audioDevice: params.audioDevice,
     });
-    if (!ok) return this.getStatus();
+    // A newer song was requested while the player was starting
+    if (!ok || seq !== this.loadSeq) return this.getStatus();
+
+    this.eofReached = false;
 
     this.sendIpc(['loadfile', rawTarget, 'replace']);
     this.sendIpc(['set_property', 'pause', false]);
@@ -514,13 +547,23 @@ export class HiFiMpvController {
     return this.getStatus();
   }
 
-  public command(cmd: 'play' | 'pause' | 'seek' | 'stop', value?: number): HiFiRuntimeStatus {
+  public command(cmd: 'play' | 'pause' | 'seek' | 'stop' | 'fadeOut', value?: number): HiFiRuntimeStatus {
     if (cmd === 'stop') {
+      this.loadSeq += 1;
       this.stop();
       return this.getStatus();
     }
     if (!this.socket || this.socket.destroyed) return this.getStatus();
+    if (cmd === 'fadeOut') {
+      this.fadeOutAndPause(value);
+      return this.getStatus();
+    }
     if (cmd === 'play') {
+      if (this.eofReached) {
+        this.eofReached = false;
+        this.lastPosSec = 0;
+        this.sendIpc(['seek', 0, 'absolute']);
+      }
       this.isPaused = false;
       this.sendIpc(['set_property', 'pause', false]);
     } else if (cmd === 'pause') {
@@ -534,6 +577,29 @@ export class HiFiMpvController {
     }
     this.emitClock(true);
     return this.getStatus();
+  }
+
+  /** Sleep timer: fades to silence, pauses, and leaves the volume as it was for the next play. */
+  private fadeOutAndPause(seconds = 10): void {
+    this.clearFadeTimer();
+    const durationMs = Math.max(1, Math.min(60, Number.isFinite(seconds) ? seconds : 10)) * 1000;
+    const startedAt = Date.now();
+    this.fadeTimer = setInterval(() => {
+      const left = 1 - (Date.now() - startedAt) / durationMs;
+      if (left > 0) {
+        this.sendIpc(['set_property', 'volume', Math.round(left * 1000) / 10]);
+        return;
+      }
+      this.clearFadeTimer();
+      this.command('pause');
+      this.sendIpc(['set_property', 'volume', 100]);
+    }, 100);
+  }
+
+  private clearFadeTimer(): void {
+    if (this.fadeTimer === null) return;
+    clearInterval(this.fadeTimer);
+    this.fadeTimer = null;
   }
 
   private cleanupSocketDir(): void {
@@ -550,6 +616,8 @@ export class HiFiMpvController {
 
   public stop(): void {
     this.clearPendingSeekTimer();
+    this.clearFadeTimer();
+    this.eofReached = false;
     if (this.socket && !this.socket.destroyed) {
       this.sendIpc(['quit']);
       this.socket.destroy();

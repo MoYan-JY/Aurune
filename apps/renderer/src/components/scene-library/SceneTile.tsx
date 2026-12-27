@@ -34,7 +34,8 @@ export const SceneTile: React.FC<SceneTileProps> = ({
 }) => {
   const [playing, setPlaying] = useState(false);
   const dwell = useRef(0);
-  const poster = getScenePoster(entry.id);
+  const [posterFailed, setPosterFailed] = useState(false);
+  const poster = posterFailed ? null : getScenePoster(entry.id);
 
   const stop = () => {
     window.clearTimeout(dwell.current);
@@ -64,7 +65,7 @@ export const SceneTile: React.FC<SceneTileProps> = ({
       >
         <span className="mh-scene-poster">
           {poster ? (
-            <img src={poster} alt="" loading="lazy" decoding="async" draggable={false} />
+            <img src={poster} alt="" loading="lazy" decoding="async" draggable={false} onError={() => setPosterFailed(true)} />
           ) : (
             <span className="mh-scene-poster-empty">{entry.name.slice(0, 2)}</span>
           )}

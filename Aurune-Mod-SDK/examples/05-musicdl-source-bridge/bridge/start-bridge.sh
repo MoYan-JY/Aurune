@@ -6,11 +6,15 @@ cd "$(dirname "$0")"
 export PATH="/opt/homebrew/bin:/usr/local/bin:${PATH:-/usr/bin:/bin}"
 
 if ! command -v python3 >/dev/null 2>&1; then
-  echo "[错误] 未检测到 python3，请先安装 Python 3.9+（macOS 可运行 brew install python）"
+  echo "[错误] 未检测到 python3，请先安装 Python 3.10+（推荐 Python 3.12；macOS 可运行 brew install python@3.12）"
   exit 1
 fi
 
 PY_BIN="python3"
+if ! "$PY_BIN" -c "import sys; assert sys.version_info >= (3, 10)" >/dev/null 2>&1; then
+  echo "[错误] 当前 python3 版本过低，musicdl 2.14.2 需要 Python 3.10+（推荐 Python 3.12）"
+  exit 1
+fi
 if ! "$PY_BIN" -c "import musicdl" >/dev/null 2>&1; then
   # Use an isolated local venv first (cleanly satisfies macOS Homebrew Python 3.12+ PEP 668 without touching system Python)
   if [ ! -x "./.venv/bin/python3" ]; then

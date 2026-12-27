@@ -28,8 +28,8 @@ import type {
 } from './types.js';
 
 export const APP_NAME = 'Aurune';
-export const APP_VERSION = 'Beta v3.4.7';
-export const APP_SEMVER = '3.4.7-beta.0';
+export const APP_VERSION = 'Beta v3.4.8';
+export const APP_SEMVER = '3.4.8-beta.0';
 export const MAC_APP_VERSION = APP_VERSION;
 export const MAC_APP_SEMVER = APP_SEMVER;
 export const ANDROID_APP_VERSION = 'Beta v2.4.7';

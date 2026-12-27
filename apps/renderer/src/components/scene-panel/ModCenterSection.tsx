@@ -18,6 +18,7 @@ import { AURUNE_MOD_CATEGORY_LABELS, MELO_MOD_CAPABILITY_LABELS } from '@melohar
 import { usePlayerStore } from '../../stores/usePlayerStore';
 import { getModRuntime, useModRuntimeSnapshot } from '../../mods/modRuntimeBridge';
 import { ModSlotHost } from '../../mods/ModSlotHost';
+import { ModRuntimeSection } from './ModRuntimeSection';
 import { ModSettingFieldRow } from './ModSettingFieldRow';
 
 export const ModCenterSection: React.FC<{ open: boolean }> = ({ open }) => {
@@ -183,8 +184,10 @@ export const ModCenterSection: React.FC<{ open: boolean }> = ({ open }) => {
                               : bridgeSt?.state === 'external'
                                 ? { text: `◎ :${bridgeSt.port}`, bg: 'rgba(147, 197, 253, 0.16)', color: '#93c5fd' }
                                 : bridgeSt?.state === 'error'
-                                  ? { text: '伴生异常', bg: 'rgba(241, 165, 118, 0.24)', color: '#f5be95' }
-                                  : bridgeSt?.state === 'installing' || bridgeSt?.state === 'starting'
+                                  ? { text: bridgeSt.actionHint === 'install_runtime' ? '需要 Python' : '伴生异常', bg: 'rgba(241, 165, 118, 0.24)', color: '#f5be95' }
+                                  : bridgeSt?.state === 'installing_runtime'
+                                    ? { text: '安装 Python', bg: 'rgba(230, 195, 122, 0.16)', color: 'var(--mh-accent-soft)' }
+                                    : bridgeSt?.state === 'installing' || bridgeSt?.state === 'starting'
                                     ? { text: '启动中', bg: 'rgba(230, 195, 122, 0.16)', color: 'var(--mh-accent-soft)' }
                                     : null
                           : null;
@@ -401,7 +404,9 @@ export const ModCenterSection: React.FC<{ open: boolean }> = ({ open }) => {
                                         ? '#93c5fd'
                                         : bridgeSt?.state === 'error'
                                           ? '#f5be95'
-                                          : bridgeSt?.state === 'installing' || bridgeSt?.state === 'starting'
+                                          : bridgeSt?.state === 'installing_runtime' ||
+                                              bridgeSt?.state === 'installing' ||
+                                              bridgeSt?.state === 'starting'
                                             ? 'var(--mh-accent-soft)'
                                             : 'var(--mh-mist)',
                                 }}
@@ -413,7 +418,9 @@ export const ModCenterSection: React.FC<{ open: boolean }> = ({ open }) => {
                                       ? `● 托管伴生服务运行中（127.0.0.1:${bridgeSt.port} · 已校验握手）`
                                       : bridgeSt.state === 'external'
                                         ? `◎ 外部手动桥接已连接（127.0.0.1:${bridgeSt.port} · 非宿主托管）`
-                                        : bridgeSt.state === 'installing'
+                                        : bridgeSt.state === 'installing_runtime'
+                                          ? '◐ 正在安装独立 Python，完成后自动启动后台服务'
+                                          : bridgeSt.state === 'installing'
                                           ? `◐ ${bridgeSt.message}`
                                           : bridgeSt.state === 'starting'
                                             ? `◐ 正在后台启动伴生服务（:${bridgeSt.port}）…`
@@ -427,6 +434,12 @@ export const ModCenterSection: React.FC<{ open: boolean }> = ({ open }) => {
                                       : '○ 后台伴生服务未运行（启用并授权后自动启动）'}
                               </div>
                             )}
+                            {mod.manifest.companionBridge &&
+                              bridgeSt &&
+                              mod.enabled &&
+                              !meloModSafeMode &&
+                              mod.nativeCompanionApproval?.approved &&
+                              !capabilities.isAndroid && <ModRuntimeSection modId={mod.id} status={bridgeSt} />}
                             {rt?.lastError && (
                               <div style={{ fontSize: 10, color: '#f5be95' }}>
                                 {rt.lastError}
@@ -440,9 +453,25 @@ export const ModCenterSection: React.FC<{ open: boolean }> = ({ open }) => {
                                     data-testid={`mod-reload-${mod.id}`}
                                     className="mh-btn mh-btn-ghost"
                                     style={{ fontSize: 10, padding: '3px 7px' }}
-                                    title="热重载该 Mod 的沙箱 Worker"
+                                    title="热重载该 Mod 的沙箱 Worker（若伴生服务异常也会一并重试启动）"
                                     onClick={async () => {
                                       await getModRuntime().reloadMod(mod.id);
+                                      if (
+                                        mod.manifest.companionBridge &&
+                                        mod.nativeCompanionApproval?.approved &&
+                                        window.meloharbor.meloModRestartBridge &&
+                                        (!bridgeSt || bridgeSt.state === 'error' || bridgeSt.state === 'stopped')
+                                      ) {
+                                        const res = await window.meloharbor.meloModRestartBridge(mod.id);
+                                        if (expandedDiagModIds[mod.id]) void loadBridgeLogsForMod(mod.id);
+                                        if (res && !res.ok && res.error) {
+                                          pushToast(`已重载沙箱，但后台启动失败：${res.error}`, 'warn');
+                                          return;
+                                        }
+                                        pushToast(`已重载「${mod.manifest.name}」并启动后台服务`, 'success');
+                                        return;
+                                      }
+                                      if (expandedDiagModIds[mod.id]) void loadBridgeLogsForMod(mod.id);
                                       pushToast(`已重载 Mod「${mod.manifest.name}」`, 'info');
                                     }}
                                   >
@@ -495,11 +524,12 @@ export const ModCenterSection: React.FC<{ open: boolean }> = ({ open }) => {
                                       title="强制重启该 Mod 的本地后台伴生服务"
                                       onClick={async () => {
                                         const res = await window.meloharbor.meloModRestartBridge?.(mod.id);
+                                        if (expandedDiagModIds[mod.id]) void loadBridgeLogsForMod(mod.id);
                                         if (res && !res.ok && res.error) {
                                           pushToast(`重启后台失败：${res.error}`, 'warn');
                                           return;
                                         }
-                                        pushToast(`正在重启「${mod.manifest.name}」后台服务…`, 'info');
+                                        pushToast(`「${mod.manifest.name}」后台服务已重启就绪`, 'success');
                                       }}
                                     >
                                       重启后台

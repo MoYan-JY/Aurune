@@ -44,7 +44,7 @@
         -webkit-font-smoothing: antialiased;
       }
 
-      /* 100% Opaque 3-Second Black-Gold Obsidian Splash Shell (ZERO HomePage bleed-through!) */
+      /* 不透明的启动画面：动画由 src/boot 里的脚本绘制，下面的标志只在画不了动画时出现 */
       body.mh-booting #root {
         opacity: 0 !important;
         visibility: hidden !important;
@@ -66,6 +66,25 @@
         opacity: 1;
         transition: opacity 520ms cubic-bezier(0.22, 1, 0.36, 1), visibility 520ms;
         cursor: pointer;
+      }
+      .mh-splash-stage {
+        position: absolute;
+        z-index: 1;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+      /* 画布不透明，会盖住下面的标志；画得太慢时，标志先出来顶上 */
+      #mh-boot-splash.mh-staged .mh-splash-mark {
+        animation-delay: 1200ms;
+      }
+      /* 镜头先穿过标志，再露出主界面 */
+      #mh-boot-splash.mh-staged.mh-hidden {
+        transition: opacity 560ms cubic-bezier(0.4, 0, 0.2, 1) 170ms, visibility 0s 740ms;
+      }
+      #mh-boot-splash.mh-staged .mh-splash-copyright {
+        z-index: 2;
+        animation: mhSplashFade 900ms ease-out 1700ms both;
       }
       #mh-boot-splash.mh-hidden {
         opacity: 0;
@@ -127,6 +146,14 @@
           transform: scaleX(1);
         }
       }
+      @keyframes mhSplashFade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
       @keyframes mhSplashRise {
         from {
           opacity: 0;
@@ -184,6 +211,7 @@
         if (sp) sp.remove();
       }
     </script>
+    <!-- BOOT_SPLASH_INJECTED_BY_VITE -->
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

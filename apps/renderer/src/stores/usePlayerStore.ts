@@ -64,7 +64,7 @@ import { AudioCraftEngine } from '../audio/AudioCraftEngine';
 import { beatClockPublisher, playbackClock } from '../audio/playbackClock';
 import { getStageModeEntry } from '../stage/registry';
 import { playerRuntime as rt } from './slices/runtime';
-import { getResumePosition, usesHiFiClock } from './slices/playbackPosition';
+import { getResumePosition, hifiPlaysCurrentTrack, usesHiFiClock } from './slices/playbackPosition';
 import { flushPendingAudioPersist, flushPendingVisualPersist } from './slices/settingsPersist';
 import {
   PROVIDER_DISPLAY_LABEL,
@@ -881,92 +881,96 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
     });
 
-    rt.audioEngine = new AudioCraftEngine(settings.audio, {
-      onTimeUpdate: (enginePos, engineDur) => {
-        const state = get();
-        // A paused WebAudio deck can still tick after switching to MPV.
-        const useHiFi = usesHiFiClock(state);
-        const pos = useHiFi ? state.positionSec : enginePos;
-        const dur = useHiFi ? state.durationSec : engineDur;
-        if (!useHiFi) set({ positionSec: pos, durationSec: dur });
+    // Progress goes to the overlays, system media controls and the saved resume position.
+    // Called by whichever player is audible: the WebAudio clock or the external Hi-Fi player's clock.
+    const publishProgress = (pos: number, dur: number, force = false) => {
+      const state = get();
 
-        // Broadcast to standalone Desktop Lyrics & Mini Capsule overlays using Acoustic Ear-Time
-        const audibleSec = playbackClock.getAudibleTimeSec();
-        const totalOffset = state.settings.visual.lyricOffsetMs + state.trackLyricOffsetMs;
-        const instrumentalNow = isInstrumentalLyrics(state.lyrics);
-        const lrcLine = instrumentalNow
-          ? { current: '', next: '', translation: '', activeLine: null }
-          : getLyricLineAt(state.lyrics, audibleSec, totalOffset);
-        if (state.desktopLyricsOpen && state.currentTrack) {
-          pushDesktopLyricAnchor(state, audibleSec);
-        }
-        const miniPayload = state.currentTrack
-          ? {
-              title: state.currentTrack.title,
-              artist: state.currentTrack.artist,
-              coverUrl: state.currentCoverUrl,
-              playing: state.playing,
-              positionSec: pos,
-              durationSec: dur,
-              currentLyric: lrcLine.current || state.currentTrack.artist,
-            }
-          : null;
-        if (state.miniCapsuleOpen && miniPayload) {
-          window.meloharbor.broadcastMiniCapsule(miniPayload);
-        }
-        if (state.taskbarWidgetOpen && miniPayload) {
-          window.meloharbor.broadcastTaskbarWidget(miniPayload);
-        }
-        // Push live lyric line to macOS top menu bar (notch-safe width enforced in macos-native.ts)
-        if (state.capabilities.isMac && state.currentTrack && window.meloharbor.updateMacMenuBarLyric) {
-          window.meloharbor.updateMacMenuBarLyric({
-            text: lrcLine.current || state.currentTrack.title,
+      // Broadcast to standalone Desktop Lyrics & Mini Capsule overlays using Acoustic Ear-Time
+      const audibleSec = playbackClock.getAudibleTimeSec();
+      const totalOffset = state.settings.visual.lyricOffsetMs + state.trackLyricOffsetMs;
+      const instrumentalNow = isInstrumentalLyrics(state.lyrics);
+      const lrcLine = instrumentalNow
+        ? { current: '', next: '', translation: '', activeLine: null }
+        : getLyricLineAt(state.lyrics, audibleSec, totalOffset);
+      if (state.desktopLyricsOpen && state.currentTrack) {
+        pushDesktopLyricAnchor(state, audibleSec);
+      }
+      const miniPayload = state.currentTrack
+        ? {
             title: state.currentTrack.title,
             artist: state.currentTrack.artist,
+            coverUrl: state.currentCoverUrl,
             playing: state.playing,
-            preset: state.settings.audio.masterFx?.preset,
-          });
-        }
-
-        // Sync Android Dynamic Island / MediaSession / SMTC whenever real duration loads (>0),
-        // track changes, seek drift occurs, or periodic drift correction is due.
-        const now = Date.now();
-        if (state.currentTrack) {
-          const trackChanged = state.currentTrack.trackId !== rt.lastSmtcTrackId;
-          const durChanged = dur > 0 && Math.abs(dur - rt.lastSmtcDurationSec) >= 1;
-          const expectedSmtcPos =
-            rt.lastSmtcSyncedPosSec + (state.playing && rt.lastSmtcSyncedAt > 0 ? (now - rt.lastSmtcSyncedAt) / 1000 : 0);
-          const posDrift = Math.abs(pos - expectedSmtcPos) >= 2.5;
-          const periodicDue = state.playing && dur > 0 && now - rt.lastSmtcSyncedAt >= 15000;
-          if (trackChanged || durChanged || posDrift || periodicDue) {
-            rt.lastSmtcTrackId = state.currentTrack.trackId;
-            rt.lastSmtcDurationSec = dur > 0 ? dur : 0;
-            rt.lastSmtcSyncedPosSec = pos;
-            rt.lastSmtcSyncedAt = now;
-            window.meloharbor.updateSmtc({
-              title: state.currentTrack.title,
-              artist: state.currentTrack.artist,
-              album: state.currentTrack.album,
-              coverPath: state.currentTrack.coverCacheKey,
-              playing: state.playing,
-              positionSec: pos,
-              durationSec: dur,
-            });
+            positionSec: pos,
+            durationSec: dur,
+            currentLyric: lrcLine.current || state.currentTrack.artist,
           }
-        }
+        : null;
+      if (state.miniCapsuleOpen && miniPayload) {
+        window.meloharbor.broadcastMiniCapsule(miniPayload);
+      }
+      if (state.taskbarWidgetOpen && miniPayload) {
+        window.meloharbor.broadcastTaskbarWidget(miniPayload);
+      }
+      // Push live lyric line to macOS top menu bar (notch-safe width enforced in macos-native.ts)
+      if (state.capabilities.isMac && state.currentTrack && window.meloharbor.updateMacMenuBarLyric) {
+        window.meloharbor.updateMacMenuBarLyric({
+          text: lrcLine.current || state.currentTrack.title,
+          title: state.currentTrack.title,
+          artist: state.currentTrack.artist,
+          playing: state.playing,
+          preset: state.settings.audio.masterFx?.preset,
+        });
+      }
 
-        // Persist resume position gently (every 5s in foreground, 30s in background to avoid I/O contention with audio)
-        const saveIntervalMs = typeof document !== 'undefined' && document.hidden ? 30000 : 5000;
-        if (now - rt.lastSavedPosTs > saveIntervalMs && state.currentTrack) {
-          rt.lastSavedPosTs = now;
-          void window.meloharbor.updateSettings({
-            playback: {
-              currentTrackId: state.currentTrack.trackId,
-              currentQueueItemId: state.currentQueueItemId,
-              positionSec: pos,
-            },
+      // Sync Android Dynamic Island / MediaSession / SMTC whenever real duration loads (>0),
+      // track changes, seek drift occurs, or periodic drift correction is due.
+      const now = Date.now();
+      if (state.currentTrack) {
+        const trackChanged = state.currentTrack.trackId !== rt.lastSmtcTrackId;
+        const durChanged = dur > 0 && Math.abs(dur - rt.lastSmtcDurationSec) >= 1;
+        const expectedSmtcPos =
+          rt.lastSmtcSyncedPosSec + (state.playing && rt.lastSmtcSyncedAt > 0 ? (now - rt.lastSmtcSyncedAt) / 1000 : 0);
+        const posDrift = Math.abs(pos - expectedSmtcPos) >= 2.5;
+        const periodicDue = state.playing && dur > 0 && now - rt.lastSmtcSyncedAt >= 15000;
+        if (force || trackChanged || durChanged || posDrift || periodicDue) {
+          rt.lastSmtcTrackId = state.currentTrack.trackId;
+          rt.lastSmtcDurationSec = dur > 0 ? dur : 0;
+          rt.lastSmtcSyncedPosSec = pos;
+          rt.lastSmtcSyncedAt = now;
+          window.meloharbor.updateSmtc({
+            title: state.currentTrack.title,
+            artist: state.currentTrack.artist,
+            album: state.currentTrack.album,
+            coverPath: state.currentTrack.coverCacheKey,
+            playing: state.playing,
+            positionSec: pos,
+            durationSec: dur,
           });
         }
+      }
+
+      // Persist resume position gently (every 5s in foreground, 30s in background to avoid I/O contention with audio)
+      const saveIntervalMs = typeof document !== 'undefined' && document.hidden ? 30000 : 5000;
+      if ((force || now - rt.lastSavedPosTs > saveIntervalMs) && state.currentTrack) {
+        rt.lastSavedPosTs = now;
+        void window.meloharbor.updateSettings({
+          playback: {
+            currentTrackId: state.currentTrack.trackId,
+            currentQueueItemId: state.currentQueueItemId,
+            positionSec: pos,
+          },
+        });
+      }
+    };
+
+    rt.audioEngine = new AudioCraftEngine(settings.audio, {
+      onTimeUpdate: (pos, dur) => {
+        // A paused WebAudio deck can still tick after switching to MPV, whose own clock reports the progress.
+        if (usesHiFiClock(get())) return;
+        set({ positionSec: pos, durationSec: dur });
+        publishProgress(pos, dur);
       },
       onPlaybackStateChange: (playing) => {
         const st = get();
@@ -990,17 +994,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         const st = get();
         if (epoch !== st.playbackEpoch) return;
 
-        // Record play history for Harbor Listening Log
-        if (rt.currentPlayedTrackId && rt.currentPlayStartedAt > 0) {
-          const listenedMs = Math.max(1000, Date.now() - rt.currentPlayStartedAt);
-          void window.meloharbor.libraryRecordPlayHistory(
-            rt.currentPlayedTrackId,
-            st.settings.visual.scene,
-            listenedMs
-          );
-          rt.currentPlayStartedAt = 0;
-        }
-
+        recordFinishedPlay();
         await handleNaturalTrackEnded();
       },
       onGaplessAdvanced: async (nextTrack, handoffEpoch) => {
@@ -1273,6 +1267,20 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       },
     });
 
+    const recordFinishedPlay = () => {
+      const st = get();
+      // Record play history for Harbor Listening Log
+      if (rt.currentPlayedTrackId && rt.currentPlayStartedAt > 0) {
+        const listenedMs = Math.max(1000, Date.now() - rt.currentPlayStartedAt);
+        void window.meloharbor.libraryRecordPlayHistory(
+          rt.currentPlayedTrackId,
+          st.settings.visual.scene,
+          listenedMs
+        );
+        rt.currentPlayStartedAt = 0;
+      }
+    };
+
     const handleNaturalTrackEnded = async () => {
       const st = get();
       // Cooperative Sleep Timer: end_of_track
@@ -1305,6 +1313,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
             });
             return;
           }
+        }
+        if (st.currentTrack && usesHiFiClock(st)) {
+          const hSt = await window.meloharbor.hifiLoadAndPlay(st.currentTrack.trackId, 0);
+          if (get().playbackEpoch === st.playbackEpoch) set({ hifiStatus: hSt, playing: hSt.active });
+          return;
         }
         rt.audioEngine?.seek(0);
         void rt.audioEngine?.play();
@@ -1969,7 +1982,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     window.meloharbor.onEvent('sleepTimer:fadeNow', (p) => {
       const fadeSec = Number((p as { fadeOutSec?: number })?.fadeOutSec ?? 10);
-      rt.audioEngine?.performSleepFadeOut(fadeSec);
+      const st = get();
+      if (st.hifiStatus?.active && usesHiFiClock(st)) {
+        void window.meloharbor.hifiCommand('fadeOut', fadeSec).catch(() => {
+          get().pushToast('未能暂停 Hi-Fi 播放，请手动暂停', 'warn');
+        });
+        // A Mod song that took over during the fade plays through the built-in engine
+        setTimeout(() => {
+          if (get().playing && !usesHiFiClock(get())) rt.audioEngine?.pause();
+        }, fadeSec * 1000 + 200);
+      } else {
+        rt.audioEngine?.performSleepFadeOut(fadeSec);
+      }
       get().pushToast(`睡眠定时启动：正在 ${fadeSec} 秒内温柔渐弱暂停`, 'info');
     });
 
@@ -2052,7 +2076,19 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     });
 
     window.meloharbor.onEvent('hifi:status', (p) => {
-      set({ hifiStatus: p as HiFiRuntimeStatus });
+      const next = p as HiFiRuntimeStatus;
+      const st = get();
+      if (st.hifiStatus?.active && !next.active && usesHiFiClock(st)) {
+        // The session ended by itself (system sleep, MPV exit): keep its position so playback can continue from there
+        rt.hifiHeldEpoch = st.playbackEpoch;
+        playbackClock.update(st.positionSec, st.durationSec, false, true);
+        set({ hifiStatus: next, playing: false });
+        if (hifiPlaysCurrentTrack(st)) {
+          publishProgress(st.positionSec, st.durationSec, true);
+        }
+        return;
+      }
+      set({ hifiStatus: next });
     });
 
     window.meloharbor.onEvent('hifi:clock', (p) => {
@@ -2064,7 +2100,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         forceSnap?: boolean;
       };
       const st = get();
-      if (!st.settings.audio.hifi?.enabled) return;
+      // Until the next song is loaded, MPV still reports the previous one: neither show nor save that as the new song's progress
+      if (!hifiPlaysCurrentTrack(st)) return;
       const trimMs = rt.audioEngine?.getActiveDeviceLatencyTrimMs() ?? (st.settings.audio.outputLatencyTrimMs ?? 0);
       const outLatencySec = Math.max(0, (ev.outputLatencySec ?? 0.05) + trimMs / 1000);
       playbackClock.update(ev.positionSec, ev.durationSec, ev.playing, Boolean(ev.forceSnap), {
@@ -2075,12 +2112,26 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         durationSec: ev.durationSec,
         playing: ev.playing,
       });
+      const now = Date.now();
+      // A paused player reports only when something changed (pause, seek), so that report is saved at once
+      if (!ev.playing || now - rt.lastHiFiPublishTs >= 250) {
+        rt.lastHiFiPublishTs = now;
+        publishProgress(ev.positionSec, ev.durationSec, !ev.playing);
+      }
     });
 
     window.meloharbor.onEvent('hifi:ended', () => {
-      if (get().settings.audio.hifi?.enabled) {
-        void handleNaturalTrackEnded();
-      }
+      const st = get();
+      if (!hifiPlaysCurrentTrack(st)) return;
+      recordFinishedPlay();
+      void handleNaturalTrackEnded();
+    });
+
+    // Like the built-in engine, the external player falls silent as soon as another song takes over,
+    // also when that song turns out to be unplayable
+    usePlayerStore.subscribe((state, prev) => {
+      if (state.playbackEpoch === prev.playbackEpoch || !prev.hifiStatus?.active) return;
+      void window.meloharbor.hifiCommand('pause').catch(() => undefined);
     });
 
     // macOS native Application Menu / Tray / Dock / Deep Link / open-file events
@@ -2142,15 +2193,19 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
     });
 
-    // Hold 100% opaque obsidian-gold splash cleanly for 3.0s on Electron desktop (Web already dismissed above)
+    // The opening on Electron desktop needs this long to tell its story (Web already dismissed above)
     if (resolvedCapabilities.runtime === 'electron') {
       const splashWin = window as unknown as {
         __mhSplashStartTs?: number;
         __mhDismissSplash?: () => void;
       };
-      const splashElapsed = performance.now() - (splashWin.__mhSplashStartTs ?? 0);
-      const splashRemainingMs = Math.max(0, 3000 - splashElapsed);
-      setTimeout(() => {
+      const openWhenTold = () => {
+        // Asked again each time: the clock is set to the first picture, which may come after this point
+        const splashRemainingMs = 3300 - (performance.now() - (splashWin.__mhSplashStartTs ?? 0));
+        if (splashRemainingMs > 16) {
+          setTimeout(openWhenTold, splashRemainingMs);
+          return;
+        }
         if (splashWin.__mhDismissSplash) {
           splashWin.__mhDismissSplash();
         } else {
@@ -2158,7 +2213,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
           const splash = document.getElementById('mh-boot-splash');
           if (splash) splash.classList.add('mh-hidden');
         }
-      }, splashRemainingMs);
+      };
+      openWhenTold();
     }
 
     // Save exact second & flush any debounced visual/audio slider writes on window unload
@@ -3547,6 +3603,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       rt.audioEngine.pause(true);
       const hSt = await window.meloharbor.hifiLoadAndPlay(track.trackId, startSec);
       if (get().playbackEpoch !== myEpoch) return false;
+      if (hSt.active) rt.hifiTrackId = track.trackId;
       set({ hifiStatus: hSt, playing: hSt.active });
       if (!hSt.active) {
         const hifiErr = hSt.lastError || 'Hi-Fi 引擎无法播放该曲目';
@@ -3615,8 +3672,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         const nextSt = await window.meloharbor.hifiCommand('pause');
         set({ hifiStatus: nextSt, playing: false });
       } else {
-        if (!st.hifiStatus.active) {
+        // The external player may still hold an earlier song, e.g. after one that could not be played
+        if (!st.hifiStatus.active || !hifiPlaysCurrentTrack(st)) {
           const nextSt = await window.meloharbor.hifiLoadAndPlay(st.currentTrack.trackId, st.positionSec);
+          // Another song was chosen while this one was loading
+          if (get().playbackEpoch !== st.playbackEpoch) return;
+          if (nextSt.active) rt.hifiTrackId = st.currentTrack.trackId;
           set({ hifiStatus: nextSt, playing: nextSt.active });
         } else {
           const nextSt = await window.meloharbor.hifiCommand('play');

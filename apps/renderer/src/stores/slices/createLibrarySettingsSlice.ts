@@ -21,6 +21,7 @@ import {
   safeDecodeModPlaylistName,
   savePersistedModImportedTracks,
 } from './modLibraryHelpers';
+import { stopHiFiOutput } from './playbackPosition';
 import { flushPendingAudioPersist, flushPendingVisualPersist } from './settingsPersist';
 import type { PlayerStoreState, StoreGet, StoreSet, StoreSliceCallbacks } from './types';
 
@@ -146,6 +147,7 @@ export function createLibrarySettingsSlice(
         positionSec: 0,
         durationSec: 0,
       });
+      await stopHiFiOutput(set, get);
     }
     set((s) => {
       const nextMap = { ...s.playNextQueueIds };
@@ -297,6 +299,7 @@ export function createLibrarySettingsSlice(
         positionSec: 0,
         durationSec: 0,
       });
+      await stopHiFiOutput(set, get);
     }
     get().pushToast(
       `已将歌单「${name || target?.name || '歌单'}」及其专属曲目移入「已删除」（可随时恢复）`,

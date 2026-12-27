@@ -15,12 +15,13 @@
 
 ## 二、桌面端 2 步极简使用
 
-### 第 1 步：导入 `.aurunemod` 安装包（确保本机已装 Python 3.9+）
-1. 打开 **Aurune** →「空间调景&设置」→「桌面与 AI」→「**Aurune 开放 Mod 插件中心**」。
-2. 点击「**导入 Mod (.aurunemod / .melomod.json)**」，选择已打包好的：
+### 第 1 步：导入 `.aurunemod` 安装包（确保本机已装 Python 3.10–3.14，推荐 Python 3.12）
+1. 请先安装 **Python 3.10–3.14（推荐 Python 3.12）**（注：`musicdl==2.14.2` 的多项底层依赖要求 Python 3.10+，不支持 Python 3.9；Windows 安装时建议勾选 **Add python.exe to PATH**）。
+2. 打开 **Aurune** →「空间调景&设置」→「桌面与 AI」→「**Aurune 开放 Mod 插件中心**」。
+3. 点击「**导入 Mod (.aurunemod / .melomod.json)**」，选择已打包好的：
    `Aurune-Mod-SDK/dist-examples/musicdl-source-bridge.aurunemod`
-3. 在权限确认弹窗中核对权限（`net:loopback` 与自动托管 Python 后台服务说明），点击「**信任并安装**」。
-4. 安装完成即自动启用：软件顶部会弹出提示，自动在后台检查/安装 `musicdl` 并拉起 `127.0.0.1:28419` 桥接服务。
+4. 在权限确认弹窗中核对权限（`net:loopback` 与自动托管 Python 后台服务说明），点击「**信任并安装**」。
+5. 安装完成即自动启用：软件顶部会弹出提示，自动在后台检查/安装 `musicdl` 并拉起 `127.0.0.1:28419` 桥接服务。
 
 ### 第 2 步：搜索并直接播放
 - **方式 A（推荐，直接搜直接播）**：进入「曲库」页面 → 左侧点击「**扩展 Mod 音源**」标签页 → 即可直接全网搜索并点击播放或 `+` 导入歌单。

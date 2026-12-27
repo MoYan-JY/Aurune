@@ -98,6 +98,15 @@ float noise(vec2 p) {
   f = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
 }
+// The same noise closed into a ring of n cells along x, so an angle can run full circle without a seam
+float ringNoise(vec2 p, float n) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = floor(mod(i.x + 0.5, n));
+  float b = floor(mod(i.x + 1.5, n));
+  return mix(mix(hash(vec2(a, i.y)), hash(vec2(b, i.y)), f.x), mix(hash(vec2(a, i.y + 1.0)), hash(vec2(b, i.y + 1.0)), f.x), f.y);
+}
 float fbm(vec2 p) {
   float v = noise(p) * 0.6 + noise(p * 2.1 + 7.3) * 0.28;
   if (uFine > 0.5) v += noise(p * 4.3 + 3.1) * 0.12;
@@ -121,8 +130,8 @@ void main() {
     col = mix(col, vec3(0.2, 0.26, 0.6), smoothstep(0.5, 0.9, fbm(p * 2.0 - 3.0)) * 0.35);
   } else if (uKind < 1.5) {
     // Black hole: embers drawn round in long arcs
-    float a = atan(p.y * 1.7, p.x);
-    float n = noise(vec2(a * 2.2 + t * 0.03 / (r + 0.3), r * 13.0)) * noise(vec2(a * 1.1, r * 5.0 + 9.0));
+    float a = atan(p.y * 1.7, p.x) / 6.2831853;
+    float n = ringNoise(vec2(a * 14.0 + t * 0.03 / (r + 0.3), r * 13.0), 14.0) * ringNoise(vec2(a * 7.0, r * 5.0 + 9.0), 7.0);
     col += uLight * n * (0.2 + lit * 0.5) * smoothstep(0.16, 0.5, r);
     col *= smoothstep(0.02, 0.3, r) * 0.6 + 0.4;
   } else if (uKind < 2.5) {

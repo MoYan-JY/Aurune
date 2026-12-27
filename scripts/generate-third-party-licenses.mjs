@@ -118,7 +118,7 @@ Aurune 本体依据 GNU General Public License v3.0 (GPL-3.0) 开源发布，
 
 
 本文件汇集 Aurune 桌面端运行时所打包或依赖的全部第三方开源软件的
-版权声明与完整许可协议原文（涵盖 MIT、ISC 与 Apache-2.0）。
+版权声明与完整许可协议原文（涵盖 MIT、ISC、Apache-2.0 与 OFL-1.1）。
 另请参阅同目录下的：
   - LICENSE                 (Aurune 主协议：GNU GPL v3.0 全文)
   - LICENSE.electron.txt    (Electron 运行时 MIT 许可原文)
@@ -200,6 +200,17 @@ ${licenseText}
 `);
     index += 1;
   }
+
+  const fontLicense = path.join(rootDir, 'apps', 'renderer', 'src', 'assets', 'fonts', 'OFL.txt');
+  sections.push(`================================================================================
+${index}. 内置字体：龙藏体、马善政毛笔楷书、站酷快乐体 — OFL-1.1
+================================================================================
+Homepage: https://github.com/google/fonts
+Purpose : 歌词与舞台场景的手写、书法与圆润字体（仅转换为 WOFF2 格式）
+
+${fs.readFileSync(fontLicense, 'utf8').trim()}
+`);
+  index += 1;
 
   const content = sections.join('\n').replace(/\r\n/g, '\n');
   fs.writeFileSync(outPath, content, 'utf8');

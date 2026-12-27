@@ -203,7 +203,10 @@ export function createAudioCalibrationSlice(
           st.currentTrack.trackId,
           playbackClock.getRawMediaTimeSec()
         );
-        set({ hifiStatus: nextSt, playing: nextSt.active });
+        if (get().playbackEpoch === st.playbackEpoch) {
+          if (nextSt.active) rt.hifiTrackId = st.currentTrack.trackId;
+          set({ hifiStatus: nextSt, playing: nextSt.active });
+        }
       }
       st.pushToast(
         st.capabilities.isMac

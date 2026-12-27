@@ -343,7 +343,9 @@ export function registerSystemLibraryIpcHandlers(ctx: DesktopIpcContext): void {
 
   ipcMain.handle('system:relaunch', () => {
     ctx.setIsQuitting(true);
-    app.relaunch();
+    // The portable launcher deletes its unpacked folder as soon as this process ends: start the launcher again
+    const portable = process.env.PORTABLE_EXECUTABLE_FILE;
+    app.relaunch(portable ? { execPath: portable, args: process.argv.slice(1) } : undefined);
     app.quit();
   });
 

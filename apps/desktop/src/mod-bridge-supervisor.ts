@@ -8,13 +8,29 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import type { MeloModItem, ModCompanionBridgeStatus } from '@meloharbor/shared';
+import type {
+  MeloModItem,
+  ModCompanionBridgeStatus,
+  ModManagedRuntimeInfo,
+  ModRecommendedRuntimeOffer,
+  ModRuntimeInstallProgress,
+} from '@meloharbor/shared';
 import type { MeloModManager } from './melomod-loader.js';
 
 export interface PythonRuntimeCmd {
   bin: string;
   prefixArgs: string[];
   versionTuple?: [number, number, number];
+}
+
+export type PythonRuntimeSource = 'host' | 'custom' | 'managed';
+
+/** The parts of `ModRuntimeManager` that the supervisor needs. */
+export interface ManagedRuntimeResolver {
+  getCustomExecutablePath(runtime: 'python'): string | null;
+  findInstalledRuntime(runtime: 'python', versionRange?: string): ModManagedRuntimeInfo | null;
+  resolveBestOffer(runtime: 'python', versionRange?: string): ModRecommendedRuntimeOffer | null;
+  refreshCatalog(): Promise<boolean>;
 }
 
 interface RunningBridgeEntry {
@@ -153,6 +169,253 @@ export function getMacPythonCandidates(opts?: {
     filtered.push({ bin: 'python3', prefixArgs: [] });
   }
   return filtered;
+}
+
+/**
+ * Detects Microsoft Store's zero-byte WindowsApps Python execution alias stub,
+ * which prints a Store redirect prompt instead of running a real Python interpreter.
+ */
+export function isWindowsStorePythonStub(filePath: string): boolean {
+  const norm = String(filePath || '').trim().replace(/\//g, '\\').toLowerCase();
+  return norm.includes('\\microsoft\\windowsapps\\') && /python\d*(?:\.\d+)?\.exe$/.test(norm);
+}
+
+/**
+ * Extracts concrete `python.exe` paths from Windows Python Launcher `py -0p` output
+ * (supports both `-V:3.12 * C:\...\python.exe` and legacy `-3.12-64 * C:\...\python.exe`).
+ */
+export function parseWindowsPyLauncherList(output: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of String(output || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const m = line.match(/([A-Za-z]:\\[^\r\n]*?python(?:3(?:\.\d+)?)?\.exe)\s*$/i);
+    if (!m) continue;
+    const exe = m[1].trim().replace(/^"+|"+$/g, '');
+    const key = exe.toLowerCase();
+    if (!exe || isWindowsStorePythonStub(exe) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(exe);
+  }
+  return out;
+}
+
+/**
+ * Extracts installed `python.exe` paths from Windows Registry `reg query ...\PythonCore /s` output.
+ * Supports both `ExecutablePath` values and `InstallPath` `(Default)` directory entries.
+ */
+export function parseWindowsPythonRegistryOutput(output: string): string[] {
+  const entries: Array<{ exe: string; minor: number; is32Bit: boolean }> = [];
+  const seen = new Set<string>();
+  let inInstallPathKey = false;
+  let currentMinor = 0;
+  let currentIs32Bit = false;
+
+  const pushExe = (rawPath: string) => {
+    const exe = rawPath.trim().replace(/^"+|"+$/g, '');
+    if (!exe || !/\.exe$/i.test(exe) || isWindowsStorePythonStub(exe)) return;
+    const key = exe.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push({ exe, minor: currentMinor, is32Bit: currentIs32Bit });
+  };
+
+  for (const rawLine of String(output || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^HKEY_/i.test(line)) {
+      const m = line.match(/\\PythonCore\\3\.(\d{1,2})(-32)?\\InstallPath$/i);
+      inInstallPathKey = Boolean(m);
+      currentMinor = m ? Number(m[1]) : 0;
+      currentIs32Bit = Boolean(m?.[2]) || /\\WOW6432Node\\/i.test(line);
+      continue;
+    }
+    if (!inInstallPathKey) continue;
+    const exeMatch = line.match(/^ExecutablePath\s+REG_(?:EXPAND_)?SZ\s+(.+)$/i);
+    if (exeMatch) {
+      pushExe(exeMatch[1]);
+      continue;
+    }
+    const defMatch = line.match(/^\(Default\)\s+REG_(?:EXPAND_)?SZ\s+(.+)$/i);
+    if (defMatch) {
+      const dir = defMatch[1].trim().replace(/^"+|"+$/g, '');
+      if (dir) {
+        pushExe(/\.exe$/i.test(dir) ? dir : path.win32.join(dir, 'python.exe'));
+      }
+    }
+  }
+
+  entries.sort((a, b) => {
+    if (a.is32Bit !== b.is32Bit) return a.is32Bit ? 1 : -1;
+    return b.minor - a.minor;
+  });
+  return entries.map((e) => e.exe);
+}
+
+function parseWindowsPythonDirMinor(dirName: string): { minor: number; is32Bit: boolean } | null {
+  const m = dirName.match(/^Python3(\d{1,2})(?:-(32|64|arm64))?$/i);
+  if (!m) return null;
+  return { minor: Number(m[1]), is32Bit: m[2] === '32' };
+}
+
+/**
+ * Returns ordered Windows Python 3 candidates, discovering real interpreters even when
+ * "Add Python to PATH" was unchecked or Python was installed after Aurune already started.
+ * Filters out Microsoft Store `WindowsApps` fake alias stubs.
+ */
+export function getWindowsPythonCandidates(opts?: {
+  pathEnv?: string;
+  localAppData?: string;
+  userProfile?: string;
+  programFiles?: string;
+  programFilesX86?: string;
+  programData?: string;
+  systemRoot?: string;
+  systemDrive?: string;
+  registryPaths?: string[];
+  pyLauncherPaths?: string[];
+  includeBareFallback?: boolean;
+  existsSync?: (p: string) => boolean;
+  readdirSync?: (p: string) => string[];
+}): PythonRuntimeCmd[] {
+  const candidates: PythonRuntimeCmd[] = [];
+  const seen = new Set<string>();
+  const exists = opts?.existsSync;
+
+  const pushCand = (bin: string, prefixArgs: string[] = [], requireExists = true) => {
+    const cleanBin = String(bin || '').trim();
+    if (!cleanBin || isWindowsStorePythonStub(cleanBin)) return;
+    const isAbs = /^[A-Za-z]:[\\/]/.test(cleanBin) || cleanBin.startsWith('\\\\');
+    if (requireExists && isAbs && exists && !exists(cleanBin)) return;
+    const key = `${cleanBin.toLowerCase()}|${prefixArgs.join(' ')}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({ bin: cleanBin, prefixArgs });
+  };
+
+  // 1. Real non-WindowsApps `python.exe` directories already on PATH
+  if (opts?.pathEnv) {
+    for (const rawDir of opts.pathEnv.split(';')) {
+      const dir = rawDir.trim().replace(/^"+|"+$/g, '').replace(/[\\/]+$/, '');
+      if (!dir || dir.toLowerCase().includes('\\microsoft\\windowsapps')) continue;
+      pushCand(path.win32.join(dir, 'python.exe'));
+      pushCand(path.win32.join(dir, 'python3.exe'));
+    }
+  }
+
+  // 2. Interpreters reported by Windows Python Launcher (`py -0p`)
+  for (const p of opts?.pyLauncherPaths ?? []) {
+    pushCand(p);
+  }
+
+  // 3. Interpreters registered in Windows Registry (HKCU/HKLM PythonCore)
+  for (const p of opts?.registryPaths ?? []) {
+    pushCand(p);
+  }
+
+  // 4. Standard python.org per-user & system install roots (newest 64-bit Python 3.x first)
+  const scanPythonRoot = (rootDir?: string) => {
+    const root = String(rootDir || '').trim();
+    if (!root) return;
+    if (opts?.readdirSync) {
+      let names: string[] = [];
+      try {
+        names = opts.readdirSync(root);
+      } catch {
+        names = [];
+      }
+      const matched = names
+        .map((name) => ({ name, info: parseWindowsPythonDirMinor(name) }))
+        .filter((x): x is { name: string; info: { minor: number; is32Bit: boolean } } => Boolean(x.info))
+        .sort((a, b) => {
+          if (a.info.is32Bit !== b.info.is32Bit) return a.info.is32Bit ? 1 : -1;
+          return b.info.minor - a.info.minor;
+        });
+      for (const item of matched) {
+        pushCand(path.win32.join(root, item.name, 'python.exe'));
+      }
+      return;
+    }
+    for (const ver of ['Python314', 'Python313', 'Python312', 'Python311', 'Python310', 'Python39']) {
+      pushCand(path.win32.join(root, ver, 'python.exe'));
+    }
+  };
+
+  const localAppData = opts?.localAppData || '';
+  const userProfile = opts?.userProfile || '';
+  const programFiles = opts?.programFiles || '';
+  const programFilesX86 = opts?.programFilesX86 || '';
+  const programData = opts?.programData || '';
+  const systemRoot = opts?.systemRoot || '';
+  const systemDrive = opts?.systemDrive || 'C:';
+
+  if (localAppData) {
+    scanPythonRoot(path.win32.join(localAppData, 'Programs', 'Python'));
+  }
+  scanPythonRoot(programFiles);
+  scanPythonRoot(programFilesX86);
+  scanPythonRoot(`${systemDrive.replace(/[\\/]+$/, '')}\\`);
+
+  // 5. Common Python managers on Windows (uv, pyenv-win, Scoop, Miniconda/Anaconda)
+  if (localAppData && opts?.readdirSync) {
+    const uvPyDir = path.win32.join(localAppData, 'uv', 'python');
+    try {
+      const uvDirs = opts.readdirSync(uvPyDir)
+        .filter((n) => /^cpython-3\.\d+/i.test(n))
+        .sort()
+        .reverse();
+      for (const d of uvDirs) {
+        pushCand(path.win32.join(uvPyDir, d, 'python.exe'));
+      }
+    } catch {
+      // ignore missing uv dir
+    }
+  }
+  if (userProfile) {
+    if (opts?.readdirSync) {
+      const pyenvDir = path.win32.join(userProfile, '.pyenv', 'pyenv-win', 'versions');
+      try {
+        const pyenvDirs = opts.readdirSync(pyenvDir)
+          .filter((n) => /^3\.\d+/.test(n))
+          .sort()
+          .reverse();
+        for (const d of pyenvDirs) {
+          pushCand(path.win32.join(pyenvDir, d, 'python.exe'));
+        }
+      } catch {
+        // ignore missing pyenv-win
+      }
+    }
+    pushCand(path.win32.join(userProfile, 'scoop', 'apps', 'python', 'current', 'python.exe'));
+    pushCand(path.win32.join(userProfile, 'miniconda3', 'python.exe'));
+    pushCand(path.win32.join(userProfile, 'anaconda3', 'python.exe'));
+  }
+  if (localAppData) {
+    pushCand(path.win32.join(localAppData, 'miniconda3', 'python.exe'));
+    pushCand(path.win32.join(localAppData, 'anaconda3', 'python.exe'));
+  }
+  if (programData) {
+    pushCand(path.win32.join(programData, 'miniconda3', 'python.exe'));
+    pushCand(path.win32.join(programData, 'anaconda3', 'python.exe'));
+  }
+
+  // 6. Absolute Python Launcher (`py.exe -3`) locations
+  if (systemRoot) {
+    pushCand(path.win32.join(systemRoot, 'py.exe'), ['-3']);
+  }
+  if (localAppData) {
+    pushCand(path.win32.join(localAppData, 'Programs', 'Python', 'Launcher', 'py.exe'), ['-3']);
+  }
+
+  // 7. Bare PATH fallbacks
+  if (opts?.includeBareFallback !== false) {
+    pushCand('python', [], false);
+    pushCand('py', ['-3'], false);
+    pushCand('python3', [], false);
+  }
+
+  return candidates;
 }
 
 /**
@@ -615,13 +878,13 @@ function waitForChildExit(child: ChildProcess, timeoutMs = 3000): Promise<boolea
   });
 }
 
-function parsePythonVersionTuple(versionOutput: string): [number, number, number] | undefined {
+export function parsePythonVersionTuple(versionOutput: string): [number, number, number] | undefined {
   const m = versionOutput.match(/Python\s+(\d+)\.(\d+)(?:\.(\d+))?/i);
   if (!m) return undefined;
   return [Number(m[1]), Number(m[2]), Number(m[3] || 0)];
 }
 
-function satisfiesPythonVersionRange(tuple: [number, number, number] | undefined, range?: string): boolean {
+export function satisfiesPythonVersionRange(tuple: [number, number, number] | undefined, range?: string): boolean {
   if (!range || !tuple) return true;
   const m = range.match(/^>=3\.(\d{1,2})(?:,<3\.(\d{1,2}))?$/);
   if (!m) return true;
@@ -634,6 +897,83 @@ function satisfiesPythonVersionRange(tuple: [number, number, number] | undefined
   }
   return true;
 }
+
+function formatRequiredPythonHint(range?: string): string {
+  if (!range) return 'Python 3.10+（推荐 Python 3.12）';
+  const m = range.match(/^>=3\.(\d{1,2})(?:,<3\.(\d{1,2}))?$/);
+  if (!m) return `Python ${range}`;
+  const minMinor = Number(m[1]);
+  const maxMinor = m[2] !== undefined ? Number(m[2]) - 1 : null;
+  if (maxMinor !== null && maxMinor >= minMinor) {
+    const recMinor = Math.min(maxMinor, Math.max(minMinor, 12));
+    return `Python 3.${minMinor}–3.${maxMinor}（推荐 Python 3.${recMinor}）`;
+  }
+  return `Python 3.${minMinor}+（推荐 Python 3.${Math.max(minMinor, 12)}）`;
+}
+
+export function formatPythonTuple(tuple?: [number, number, number]): string {
+  return tuple ? `${tuple[0]}.${tuple[1]}.${tuple[2]}` : '未知版本';
+}
+
+/** Domestic mirrors first, then the official index. Every attempt installs into the isolated folder only. */
+export const DEFAULT_PIP_INDEX_URLS = [
+  'https://pypi.tuna.tsinghua.edu.cn/simple',
+  'https://mirrors.aliyun.com/pypi/simple/',
+  'https://pypi.org/simple',
+];
+
+export function resolvePipIndexUrls(override = process.env.AURUNE_PIP_INDEX_URL): string[] {
+  const custom = String(override || '').trim();
+  try {
+    if (custom && new URL(custom).protocol === 'https:') {
+      return [custom, ...DEFAULT_PIP_INDEX_URLS.filter((u) => u !== custom)];
+    }
+  } catch {
+    // ignore an invalid override
+  }
+  return [...DEFAULT_PIP_INDEX_URLS];
+}
+
+const RUNTIME_INSTALLING_MESSAGE = '正在安装独立 Python，完成后自动启动后台服务';
+
+/** The first import reads hundreds of files, which takes long on a slow disk or during a virus scan. */
+const DEPS_CHECK_TIMEOUT_MS = 60_000;
+const HANDSHAKE_TIMEOUT_MS = 60_000;
+
+/** Written into the dependency folder: compiled packages only work on the Python they were installed with. */
+const DEPS_PYTHON_STAMP = '.aurune-python';
+
+/** Why this interpreter can never install the packages, or null when trying again may help. */
+function describeUnusablePython(pipOutput: string): string | null {
+  if (/No module named ['"]?pip/i.test(pipOutput)) return '缺少 pip';
+  if (
+    /Microsoft Visual C\+\+|metadata-generation-failed|Failed building wheel|failed-wheel-build|Failed to build installable wheels/i.test(
+      pipOutput
+    )
+  ) {
+    return '无法编译所需的依赖';
+  }
+  return null;
+}
+
+/** Reads which Python the folder was installed with, and which ones had failed before that. */
+function readDepsStamp(depsDir: string): { python: string; rejected: string[] } {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(depsDir, DEPS_PYTHON_STAMP), 'utf8')) as {
+      python?: unknown;
+      rejected?: unknown;
+    };
+    return {
+      python: typeof raw.python === 'string' ? raw.python : '',
+      rejected: Array.isArray(raw.rejected) ? raw.rejected.filter((k): k is string => typeof k === 'string') : [],
+    };
+  } catch {
+    // Folders from older versions have no stamp and were always installed by the computer's own Python.
+    return { python: '', rejected: [] };
+  }
+}
+
+const pythonKey = (cmd: PythonRuntimeCmd) => [cmd.bin, ...cmd.prefixArgs].join('\0');
 
 function parsePipSpec(spec: string): { name: string; pinnedVersion: string | null } {
   const idx = spec.indexOf('==');
@@ -657,6 +997,8 @@ export interface ModBridgeSupervisorHooks {
   execFileFn?: typeof execFileAsync;
   queryProcessIdentityFn?: (pid: number) => OsProcessIdentity;
   killOrphanPidFn?: (pid: number, sync?: boolean) => void;
+  /** Overrides the PyPI index order. Tests that inject `execFileFn` run pip once unless this is set. */
+  pipIndexUrls?: string[];
 }
 
 export class ModCompanionBridgeSupervisor {
@@ -673,15 +1015,23 @@ export class ModCompanionBridgeSupervisor {
   private readonly statuses = new Map<string, ModCompanionBridgeStatus>();
   private readonly generations = new Map<string, number>();
   private readonly logsByMod = new Map<string, string[]>();
-  private cachedPython: PythonRuntimeCmd | null = null;
+  private readonly cachedPythons = new Map<string, { cmd: PythonRuntimeCmd; source: PythonRuntimeSource }>();
+  private readonly runtimeMgr?: ManagedRuntimeResolver;
+  private runtimeInstall: ModRuntimeInstallProgress | null = null;
+  /** The "no interpreter" status of each waiting Mod, shown again if the installation does not finish. */
+  private readonly awaitingRuntime = new Map<string, ModCompanionBridgeStatus>();
+  /** Interpreters that cannot install a Mod's dependencies, by Mod id. Forgotten on every manual restart. */
+  private readonly unusablePythons = new Map<string, Set<string>>();
   private orphansCleaned = false;
   private disposed = false;
 
   constructor(
     meloModMgr: MeloModManager,
     onStatus: (status: ModCompanionBridgeStatus) => void,
-    hooks: ModBridgeSupervisorHooks = {}
+    hooks: ModBridgeSupervisorHooks = {},
+    runtimeMgr?: ManagedRuntimeResolver
   ) {
+    this.runtimeMgr = runtimeMgr;
     this.meloModMgr = meloModMgr;
     this.onStatus = onStatus;
     this.hooks = hooks;
@@ -791,7 +1141,36 @@ export class ModCompanionBridgeSupervisor {
       }
     }
     this.persistRunningPids(retained);
+    this.cleanupInterruptedDeps();
     return killed;
+  }
+
+  /** Quitting or a crash during `pip install` leaves its working folder behind, often over 100 MB. */
+  private cleanupInterruptedDeps(): void {
+    if (this.inFlightStarts.size > 0) return;
+    const sample = this.meloModMgr.getIsolatedPyDepsDir('aurune');
+    if (!sample) return;
+    const pyRoot = path.dirname(sample);
+    let names: string[];
+    try {
+      names = fs.readdirSync(pyRoot);
+    } catch {
+      return; // no Mod has installed dependencies yet
+    }
+    for (const name of names) {
+      const backup = /^([a-z0-9][a-z0-9_-]*)\.bak-[0-9a-f]{6}$/.exec(name);
+      if (!backup && !/^\.staging-.+-[0-9a-f]{8}$/.test(name)) continue;
+      const full = path.join(pyRoot, name);
+      try {
+        if (backup && !fs.existsSync(path.join(pyRoot, backup[1]))) {
+          fs.renameSync(full, path.join(pyRoot, backup[1]));
+          continue;
+        }
+      } catch {
+        continue; // keep the only copy
+      }
+      void fs.promises.rm(full, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 
   public getStatuses(): ModCompanionBridgeStatus[] {
@@ -947,18 +1326,103 @@ export class ModCompanionBridgeSupervisor {
     };
   }
 
-  private async detectPython(): Promise<PythonRuntimeCmd | null> {
-    if (this.hooks.detectPython) return this.hooks.detectPython();
-    if (this.cachedPython) return this.cachedPython;
+  private async discoverWindowsPythonsFromHost(
+    execFn: typeof execFileAsync,
+    env: NodeJS.ProcessEnv
+  ): Promise<{ registryPaths: string[]; pyLauncherPaths: string[] }> {
+    const registryPaths: string[] = [];
+    const pyLauncherPaths: string[] = [];
+    const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const regExe = path.win32.join(systemRoot, 'System32', 'reg.exe');
+
+    // Probe `py.exe -0p` to enumerate all registered interpreters without needing PATH
+    const pyLaunchers = [
+      path.win32.join(systemRoot, 'py.exe'),
+      ...(localAppData ? [path.win32.join(localAppData, 'Programs', 'Python', 'Launcher', 'py.exe')] : []),
+    ];
+    for (const launcher of pyLaunchers) {
+      if (!fs.existsSync(launcher)) continue;
+      const pyListRes = await execFn(launcher, ['-0p'], { timeoutMs: 3500, env });
+      if (pyListRes.ok || pyListRes.stdout) {
+        pyLauncherPaths.push(...parseWindowsPyLauncherList(`${pyListRes.stdout}\n${pyListRes.stderr}`));
+      }
+      if (pyLauncherPaths.length > 0) break;
+    }
+
+    // Query HKCU / HKLM / WOW6432Node PythonCore registry keys (discovers newly installed Python immediately)
+    const regBin = fs.existsSync(regExe) ? regExe : 'reg';
+    for (const hiveKey of [
+      'HKCU\\SOFTWARE\\Python\\PythonCore',
+      'HKLM\\SOFTWARE\\Python\\PythonCore',
+      'HKLM\\SOFTWARE\\WOW6432Node\\Python\\PythonCore',
+    ]) {
+      const regRes = await execFn(regBin, ['query', hiveKey, '/s'], { timeoutMs: 3500, env });
+      if (regRes.ok && regRes.stdout) {
+        registryPaths.push(...parseWindowsPythonRegistryOutput(regRes.stdout));
+      }
+    }
+
+    return { registryPaths, pyLauncherPaths };
+  }
+
+  private async detectPythonForRange(
+    versionRange?: string,
+    modIdForLog?: string
+  ): Promise<{
+    python: PythonRuntimeCmd | null;
+    source?: PythonRuntimeSource;
+    incompatible?: PythonRuntimeCmd;
+  }> {
+    const unusable = modIdForLog ? this.unusablePythons.get(modIdForLog) : undefined;
+    if (this.hooks.detectPython) {
+      let hooked = await this.hooks.detectPython();
+      if (hooked && unusable?.has(pythonKey(hooked))) hooked = null;
+      if (hooked && satisfiesPythonVersionRange(hooked.versionTuple, versionRange)) {
+        return { python: hooked, source: 'host' };
+      }
+      return this.detectPrivatePython(versionRange, modIdForLog, hooked ?? undefined);
+    }
+
+    const cacheKey = versionRange || '*';
+    const cached = this.cachedPythons.get(cacheKey);
+    if (cached && !unusable) {
+      const stillExists =
+        Boolean(this.hooks.execFileFn) || !path.isAbsolute(cached.cmd.bin) || fs.existsSync(cached.cmd.bin);
+      if (stillExists && satisfiesPythonVersionRange(cached.cmd.versionTuple, versionRange)) {
+        return { python: cached.cmd, source: cached.source };
+      }
+      this.cachedPythons.delete(cacheKey);
+    }
+
     const execFn = this.hooks.execFileFn ?? execFileAsync;
     const env = buildAllowlistedHostEnv();
     let candidates: PythonRuntimeCmd[];
     if (process.platform === 'win32') {
-      candidates = [
-        { bin: 'python', prefixArgs: [] },
-        { bin: 'py', prefixArgs: ['-3'] },
-        { bin: 'python3', prefixArgs: [] },
-      ];
+      if (this.hooks.execFileFn) {
+        candidates = [
+          { bin: 'python', prefixArgs: [] },
+          { bin: 'py', prefixArgs: ['-3'] },
+          { bin: 'python3', prefixArgs: [] },
+        ];
+      } else {
+        const { registryPaths, pyLauncherPaths } = await this.discoverWindowsPythonsFromHost(execFn, env);
+        candidates = getWindowsPythonCandidates({
+          pathEnv: process.env.PATH || process.env.Path || '',
+          localAppData: process.env.LOCALAPPDATA || '',
+          userProfile: process.env.USERPROFILE || os.homedir() || '',
+          programFiles: process.env.ProgramFiles || process.env.PROGRAMFILES || 'C:\\Program Files',
+          programFilesX86: process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
+          programData: process.env.ProgramData || process.env.PROGRAMDATA || 'C:\\ProgramData',
+          systemRoot: process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows',
+          systemDrive: process.env.SystemDrive || 'C:',
+          registryPaths,
+          pyLauncherPaths,
+          includeBareFallback: true,
+          existsSync: fs.existsSync,
+          readdirSync: (dir) => fs.readdirSync(dir),
+        });
+      }
     } else if (process.platform === 'darwin') {
       const xcodeRes = await execFn('xcode-select', ['-p'], { timeoutMs: 3000, env });
       const hasXcodeClt = Boolean(xcodeRes.ok && xcodeRes.code === 0);
@@ -976,7 +1440,10 @@ export class ModCompanionBridgeSupervisor {
         { bin: 'python', prefixArgs: [] },
       ];
     }
+
+    let firstIncompatible: PythonRuntimeCmd | undefined;
     for (const cand of candidates) {
+      if (unusable?.has(pythonKey(cand))) continue;
       if (!this.hooks.execFileFn && path.isAbsolute(cand.bin) && !fs.existsSync(cand.bin)) {
         continue;
       }
@@ -987,11 +1454,153 @@ export class ModCompanionBridgeSupervisor {
       const out = `${res.stdout} ${res.stderr}`.trim();
       const tuple = parsePythonVersionTuple(out);
       if (res.ok && tuple && tuple[0] === 3) {
-        this.cachedPython = { ...cand, versionTuple: tuple };
-        return this.cachedPython;
+        const resolved: PythonRuntimeCmd = { ...cand, versionTuple: tuple };
+        if (versionRange && !satisfiesPythonVersionRange(tuple, versionRange)) {
+          if (!firstIncompatible) firstIncompatible = resolved;
+          if (modIdForLog) {
+            this.appendBridgeLog(
+              modIdForLog,
+              `[python] 跳过不兼容版本 Python ${formatPythonTuple(tuple)} (${cand.bin})，要求 ${versionRange}`
+            );
+          }
+          continue;
+        }
+        if (!unusable) this.cachedPythons.set(cacheKey, { cmd: resolved, source: 'host' });
+        if (modIdForLog) {
+          this.appendBridgeLog(
+            modIdForLog,
+            `[python] 已选用 Python ${formatPythonTuple(tuple)} (${cand.bin}${cand.prefixArgs.length ? ' ' + cand.prefixArgs.join(' ') : ''})`
+          );
+        }
+        return { python: resolved, source: 'host' };
       }
     }
-    return null;
+    return this.detectPrivatePython(versionRange, modIdForLog, firstIncompatible);
+  }
+
+  /** Used only when the computer has no suitable Python: the user's own choice, then Aurune's copy. */
+  private async detectPrivatePython(
+    versionRange: string | undefined,
+    modIdForLog: string | undefined,
+    hostIncompatible: PythonRuntimeCmd | undefined
+  ): Promise<{ python: PythonRuntimeCmd | null; source?: PythonRuntimeSource; incompatible?: PythonRuntimeCmd }> {
+    let incompatible = hostIncompatible;
+    const custom = this.runtimeMgr?.getCustomExecutablePath('python');
+    const managed = this.runtimeMgr?.findInstalledRuntime('python', versionRange);
+    const candidates: Array<{ bin: string; source: PythonRuntimeSource; label: string }> = [];
+    if (custom) candidates.push({ bin: custom, source: 'custom', label: '手动指定的' });
+    if (managed) candidates.push({ bin: managed.executablePath, source: 'managed', label: 'Aurune 独立' });
+
+    const execFn = this.hooks.execFileFn ?? execFileAsync;
+    const unusable = modIdForLog ? this.unusablePythons.get(modIdForLog) : undefined;
+    for (const cand of candidates) {
+      if (unusable?.has(pythonKey({ bin: cand.bin, prefixArgs: [] }))) continue;
+      const res = await execFn(cand.bin, ['-s', '--version'], {
+        timeoutMs: 15000,
+        env: buildAllowlistedHostEnv(),
+      });
+      const tuple = parsePythonVersionTuple(`${res.stdout} ${res.stderr}`);
+      const resolved: PythonRuntimeCmd = { bin: cand.bin, prefixArgs: [], versionTuple: tuple };
+      const usable = res.ok && tuple?.[0] === 3;
+      if (usable && satisfiesPythonVersionRange(tuple, versionRange)) {
+        if (!unusable) this.cachedPythons.set(versionRange || '*', { cmd: resolved, source: cand.source });
+        if (modIdForLog) {
+          this.appendBridgeLog(
+            modIdForLog,
+            `[python] 已选用${cand.label} Python ${formatPythonTuple(tuple)} (${cand.bin})`
+          );
+        }
+        return { python: resolved, source: cand.source };
+      }
+      if (usable) incompatible ??= resolved;
+      if (modIdForLog) {
+        this.appendBridgeLog(
+          modIdForLog,
+          `[python] ${cand.label} Python ${usable ? `${formatPythonTuple(tuple)} 不符合要求 ${versionRange}` : '无法运行'} (${cand.bin})`
+        );
+      }
+    }
+    return { python: null, incompatible };
+  }
+
+  /** Reports a missing interpreter at once and offers the one-click installation when there is one. */
+  private emitMissingRuntime(
+    base: { modId: string; displayName: string; port: number },
+    versionRange: string | undefined,
+    incompatible: boolean,
+    buildMessage: (offer: ModRecommendedRuntimeOffer | null) => string,
+    gen: number
+  ): void {
+    const publish = (offer: ModRecommendedRuntimeOffer | null) => {
+      const status: Omit<ModCompanionBridgeStatus, 'updatedAt'> = {
+        ...base,
+        state: 'error',
+        managed: false,
+        message: buildMessage(offer),
+        errorCode: incompatible ? 'incompatible_python' : 'missing_python',
+        actionHint: offer ? 'install_runtime' : 'retry_bridge',
+        recommendedRuntime: offer,
+        resolvedRuntimeSource: null,
+      };
+      this.awaitingRuntime.set(base.modId, { ...status, updatedAt: Date.now() });
+      if (offer && this.runtimeInstall) {
+        if (this.statuses.get(base.modId)?.state !== 'installing_runtime') {
+          this.emitStatus({ ...status, state: 'installing_runtime', message: RUNTIME_INSTALLING_MESSAGE });
+        }
+      } else {
+        this.emitStatus(status);
+      }
+    };
+    const offer = this.runtimeMgr?.resolveBestOffer('python', versionRange) ?? null;
+    publish(offer);
+
+    // A newer signed catalog may offer a version this client did not ship with.
+    void this.runtimeMgr?.refreshCatalog().then((changed) => {
+      if (!changed || !this.isCurrentGeneration(base.modId, gen) || !this.awaitingRuntime.has(base.modId)) return;
+      const next = this.runtimeMgr?.resolveBestOffer('python', versionRange) ?? null;
+      if (next?.version !== offer?.version || next?.sizeBytes !== offer?.sizeBytes) publish(next);
+    });
+  }
+
+  /** Mirrors a running installation into the status of every Mod that waits for it. */
+  public applyRuntimeInstallProgress(progress: ModRuntimeInstallProgress): void {
+    if (this.disposed) return;
+    const finished = progress.phase === 'done' || progress.phase === 'error' || progress.phase === 'cancelled';
+    // Every status pops up a notice, so only the start and the end are reported here.
+    // The Mod Center draws its progress bar from the progress events themselves.
+    const alreadyReported = !finished && this.runtimeInstall !== null;
+    this.runtimeInstall = finished ? null : progress;
+    if (alreadyReported || progress.phase === 'done') return;
+    for (const [modId, waiting] of this.awaitingRuntime) {
+      if (waiting.actionHint !== 'install_runtime' || !this.getDesiredModForCompanion(modId).desired) continue;
+      if (finished) {
+        this.emitStatus(progress.phase === 'error' ? { ...waiting, message: progress.message } : waiting);
+      } else {
+        this.emitStatus({ ...waiting, state: 'installing_runtime', message: RUNTIME_INSTALLING_MESSAGE });
+      }
+    }
+  }
+
+  /** Starts every companion service that was waiting for an interpreter. */
+  public async restartBridgesAwaitingRuntime(alsoModId?: string): Promise<void> {
+    const ids = new Set(this.awaitingRuntime.keys());
+    if (alsoModId) ids.add(alsoModId);
+    this.cachedPythons.clear();
+    await Promise.all(Array.from(ids, (modId) => this.restartModBridge(modId)));
+  }
+
+  /** Stops the services that run on Aurune's own Python and returns their Mod ids. */
+  public async stopBridgesUsingManagedRuntime(): Promise<string[]> {
+    const ids = Array.from(this.statuses.values())
+      .filter(
+        (st) =>
+          st.resolvedRuntimeSource === 'managed' &&
+          (st.state === 'installing' || st.state === 'starting' || st.state === 'running')
+      )
+      .map((st) => st.modId);
+    this.cachedPythons.clear();
+    await Promise.all(ids.map((modId) => this.stopModBridgeAndWait(modId, { silent: true })));
+    return ids;
   }
 
   /**
@@ -1003,12 +1612,32 @@ export class ModCompanionBridgeSupervisor {
     port: number,
     scriptDir: string,
     token: string,
-    instanceId = ''
+    instanceId = '',
+    pythonBin?: string
   ): NodeJS.ProcessEnv {
     const depsDir = this.meloModMgr.getIsolatedPyDepsDir(modId);
     const pyPathParts = [depsDir, scriptDir].filter((p): p is string => Boolean(p && p.trim()));
+    const hostEnv = buildAllowlistedHostEnv();
+    if (process.platform === 'win32' && pythonBin && /^[A-Za-z]:[\\/]/.test(pythonBin)) {
+      const pyDir = path.win32.dirname(pythonBin);
+      const extraDirs = [pyDir, path.win32.join(pyDir, 'Scripts')];
+      const condaLibBin = path.win32.join(pyDir, 'Library', 'bin');
+      try {
+        if (fs.existsSync(condaLibBin)) extraDirs.push(condaLibBin);
+      } catch {
+        // ignore
+      }
+      const existingPath = hostEnv.PATH || hostEnv.Path || '';
+      const existingParts = existingPath.split(';').filter(Boolean);
+      const merged = [
+        ...extraDirs,
+        ...existingParts.filter((p) => !extraDirs.some((e) => e.toLowerCase() === p.toLowerCase())),
+      ].join(';');
+      delete hostEnv.Path;
+      hostEnv.PATH = merged;
+    }
     return {
-      ...buildAllowlistedHostEnv(),
+      ...hostEnv,
       PYTHONPATH: pyPathParts.join(path.delimiter),
       PYTHONNOUSERSITE: '1',
       PYTHONSAFEPATH: '1',
@@ -1017,6 +1646,7 @@ export class ModCompanionBridgeSupervisor {
       PYTHONUNBUFFERED: '1',
       PIP_DISABLE_PIP_VERSION_CHECK: '1',
       PIP_NO_INPUT: '1',
+      PIP_DEFAULT_TIMEOUT: '30',
       AURUNE_PY_DEPS_DIR: depsDir || '',
       AURUNE_SCRIPT_DIR: scriptDir,
       AURUNE_MOD_ID: modId,
@@ -1054,6 +1684,7 @@ export class ModCompanionBridgeSupervisor {
       ...Array.from(this.statuses.entries())
         .filter(
           ([, st]) =>
+            st.state === 'installing_runtime' ||
             st.state === 'installing' ||
             st.state === 'starting' ||
             st.state === 'running' ||
@@ -1141,6 +1772,9 @@ export class ModCompanionBridgeSupervisor {
     if (!pre.desired || !pre.mod) {
       return { ok: false, error: pre.reason || '当前不可启动后台服务' };
     }
+    // Clear cached interpreter paths so newly installed Python is picked up immediately without restarting Aurune
+    this.cachedPythons.clear();
+    this.unusablePythons.delete(modId);
     await this.stopModBridgeAndWait(modId, { silent: true });
     // A04: Re-read fresh desired state AFTER real exit wait (never restart using a stale snapshot!)
     const post = this.getDesiredModForCompanion(modId);
@@ -1252,7 +1886,8 @@ export class ModCompanionBridgeSupervisor {
       installedAt: string;
       gen: number;
       auxChild?: ChildProcess;
-    }
+    },
+    rejected?: { cmd: PythonRuntimeCmd; reason: string; hint: string }
   ): Promise<void> {
     if (!scriptPath) {
       this.emitStatus({
@@ -1295,39 +1930,84 @@ export class ModCompanionBridgeSupervisor {
         port,
         managed: false,
         message: `「${displayName}」启动失败：${portSelection.occupiedError}`,
+        errorCode: 'port_occupied',
+        actionHint: 'retry_bridge',
       });
       return;
     }
 
-    const py = await this.detectPython();
+    const depsStampDir = this.meloModMgr.getIsolatedPyDepsDir(mod.id);
+    if (depsStampDir && !rejected && this.runtimeMgr?.findInstalledRuntime('python', spec.pythonVersionRange)) {
+      // Trying an interpreter that already failed would cost minutes on every start.
+      const known = readDepsStamp(depsStampDir).rejected;
+      if (known.length > 0) this.unusablePythons.set(mod.id, new Set(known));
+    }
+    const pyProbe = await this.detectPythonForRange(spec.pythonVersionRange, mod.id);
     if (!this.stillAllowedToContinue(mod.id, gen)) {
       this.releaseReservedPortsForMod(mod.id);
       return;
     }
+    const py = pyProbe.python;
+    const requiredPyHint = formatRequiredPythonHint(spec.pythonVersionRange);
+    if (!py && rejected) {
+      this.releaseReservedPortsForMod(mod.id);
+      this.emitMissingRuntime(
+        { modId: mod.id, displayName, port },
+        spec.pythonVersionRange,
+        true,
+        (offer) =>
+          `当前 Python ${formatPythonTuple(rejected.cmd.versionTuple)} ${rejected.reason}，无法启动「${displayName}」。` +
+          (offer ? `可一键安装独立 Python ${offer.version}，不影响现有版本` : rejected.hint),
+        gen
+      );
+      return;
+    }
+    if (!py && pyProbe.incompatible) {
+      const bad = pyProbe.incompatible;
+      const badVer = formatPythonTuple(bad.versionTuple);
+      this.appendBridgeLog(
+        mod.id,
+        `[python-error] 仅检测到不兼容版本 Python ${badVer} (${bad.bin})，需要 ${spec.pythonVersionRange || 'Python 3.10+'}`
+      );
+      this.releaseReservedPortsForMod(mod.id);
+      this.emitMissingRuntime(
+        { modId: mod.id, displayName, port },
+        spec.pythonVersionRange,
+        true,
+        (offer) =>
+          `「${displayName}」要求 Python ${spec.pythonVersionRange}，当前仅检测到 Python ${badVer}（${bad.bin}）。` +
+          (offer
+            ? `可一键安装独立 Python ${offer.version}，不影响现有版本`
+            : `请安装 ${requiredPyHint} 后点击「重启后台」`),
+        gen
+      );
+      return;
+    }
     if (!py) {
+      this.appendBridgeLog(
+        mod.id,
+        `[python-error] 未在 PATH、Windows 注册表或默认目录中检测到可用 Python 3（需要 ${requiredPyHint}）`
+      );
       this.releaseReservedPortsForMod(mod.id);
-      this.emitStatus({
-        modId: mod.id,
-        displayName,
-        state: 'error',
-        port,
-        managed: false,
-        message: `未检测到本机 Python 3，无法自动启动「${displayName}」。请安装 Python 3.9+ 后重新启用该 Mod`,
-      });
+      this.emitMissingRuntime(
+        { modId: mod.id, displayName, port },
+        spec.pythonVersionRange,
+        false,
+        (offer) =>
+          `未检测到本机 Python 3，无法自动启动「${displayName}」。` +
+          (offer
+            ? `可一键安装独立 Python ${offer.version}，或手动指定本机路径`
+            : `请安装 ${requiredPyHint}（安装时建议勾选“Add python.exe to PATH”）后点击「重启后台」`),
+        gen
+      );
       return;
     }
-    if (spec.pythonVersionRange && !satisfiesPythonVersionRange(py.versionTuple, spec.pythonVersionRange)) {
-      this.releaseReservedPortsForMod(mod.id);
-      this.emitStatus({
-        modId: mod.id,
-        displayName,
-        state: 'error',
-        port,
-        managed: false,
-        message: `「${displayName}」要求 Python ${spec.pythonVersionRange}，当前环境不兼容`,
-      });
-      return;
-    }
+
+    this.awaitingRuntime.delete(mod.id);
+    const runtimeInfo = {
+      resolvedRuntimeSource: pyProbe.source ?? ('host' as const),
+      resolvedRuntimeVersion: py.versionTuple ? formatPythonTuple(py.versionTuple) : null,
+    };
 
     const scriptDir = path.dirname(scriptPath);
     const depsDir = this.meloModMgr.getIsolatedPyDepsDir(mod.id);
@@ -1336,6 +2016,7 @@ export class ModCompanionBridgeSupervisor {
       this.releaseReservedPortsForMod(mod.id);
       this.emitStatus({
         modId: mod.id,
+        ...runtimeInfo,
         displayName,
         state: 'error',
         port,
@@ -1348,7 +2029,7 @@ export class ModCompanionBridgeSupervisor {
     const instanceId = crypto.randomUUID();
     const marker = `aurune-companion:${mod.id}:${instanceId}`;
     const sessionToken = crypto.randomBytes(32).toString('hex');
-    const pyEnv = this.buildIsolatedPythonEnv(mod.id, port, scriptDir, sessionToken, instanceId);
+    const pyEnv = this.buildIsolatedPythonEnv(mod.id, port, scriptDir, sessionToken, instanceId, py.bin);
     const execFn = this.hooks.execFileFn ?? execFileAsync;
 
     // A05: Reproducible pinned dependency verification & staged isolated install (ZERO global pip fallback!)
@@ -1376,11 +2057,22 @@ export class ModCompanionBridgeSupervisor {
           )
           .join('');
 
-      const checkRes = await execFn(
-        py.bin,
-        [...py.prefixArgs, '-s', '-c', buildVerifySnippet(depsDir)],
-        { timeoutMs: 12000, env: pyEnv, cwd: scriptDir }
-      );
+      const pyAbi = py.versionTuple ? py.versionTuple.slice(0, 2).join('.') : '';
+      const depsAbi = readDepsStamp(depsDir).python;
+      const otherPython =
+        fs.existsSync(depsDir) &&
+        Boolean(pyAbi) &&
+        (depsAbi ? depsAbi !== pyAbi : runtimeInfo.resolvedRuntimeSource !== 'host');
+      if (otherPython) {
+        this.appendBridgeLog(mod.id, `[pip] 现有依赖不是用 Python ${pyAbi} 安装的，将重新安装`);
+      }
+      const checkRes = otherPython
+        ? { ok: false }
+        : await execFn(py.bin, [...py.prefixArgs, '-s', '-c', buildVerifySnippet(depsDir)], {
+            timeoutMs: DEPS_CHECK_TIMEOUT_MS,
+            env: pyEnv,
+            cwd: scriptDir,
+          });
       if (!this.stillAllowedToContinue(mod.id, gen)) {
         this.releaseReservedPortsForMod(mod.id);
         return;
@@ -1389,6 +2081,7 @@ export class ModCompanionBridgeSupervisor {
       if (!checkRes.ok) {
         this.emitStatus({
           modId: mod.id,
+          ...runtimeInfo,
           displayName,
           state: 'installing',
           port,
@@ -1402,12 +2095,14 @@ export class ModCompanionBridgeSupervisor {
         const stagingDepsDir = path.join(pyRoot, `.staging-${mod.id}-${crypto.randomBytes(4).toString('hex')}`);
         fs.mkdirSync(stagingDepsDir, { recursive: true });
 
-        const installArgs = [
+        const buildInstallArgs = (indexUrl: string | null, breakSystemPackages: boolean) => [
           ...py.prefixArgs,
           '-s',
           '-m',
           'pip',
           'install',
+          ...(breakSystemPackages ? ['--break-system-packages'] : []),
+          ...(indexUrl ? ['--index-url', indexUrl] : []),
           '--upgrade',
           '--prefer-binary',
           '--target',
@@ -1419,7 +2114,7 @@ export class ModCompanionBridgeSupervisor {
         const runPipInstall = async (argsToRun: string[]) =>
           this.hooks.execFileFn
             ? this.hooks.execFileFn(py.bin, argsToRun, {
-                timeoutMs: 180000,
+                timeoutMs: 300000,
                 env: pyEnv,
                 cwd: scriptDir,
               })
@@ -1448,10 +2143,10 @@ export class ModCompanionBridgeSupervisor {
                   finish({
                     ok: false,
                     stdout: stdoutBuf,
-                    stderr: stderrBuf || 'pip install timeout (180s)',
+                    stderr: stderrBuf || 'pip install timeout (300s)',
                     code: null,
                   });
-                }, 180000);
+                }, 300000);
                 const pushLines = (chunk: Buffer, isErr: boolean) => {
                   const text = chunk.toString('utf8');
                   if (isErr) stderrBuf = (stderrBuf + text).slice(-8192);
@@ -1472,35 +2167,41 @@ export class ModCompanionBridgeSupervisor {
               });
 
         this.appendBridgeLog(mod.id, `[pip] 开始隔离暂存安装依赖: ${pipPkgs.join(', ')}`, sessionToken);
-        let installRes = await runPipInstall(installArgs);
+        const indexUrls: Array<string | null> =
+          this.hooks.pipIndexUrls ?? (this.hooks.execFileFn ? [null] : resolvePipIndexUrls());
+        let installRes: Awaited<ReturnType<typeof runPipInstall>> = { ok: false, stdout: '', stderr: '', code: null };
+        let breakSystemPackages = false;
+        for (const [attempt, indexUrl] of indexUrls.entries()) {
+          if (attempt > 0) {
+            // A failed attempt may leave some packages behind; the next source starts from an empty folder.
+            fs.rmSync(stagingDepsDir, { recursive: true, force: true });
+            fs.mkdirSync(stagingDepsDir, { recursive: true });
+          }
+          if (indexUrl) this.appendBridgeLog(mod.id, `[pip] 依赖来源：${new URL(indexUrl).host}`, sessionToken);
+          installRes = await runPipInstall(buildInstallArgs(indexUrl, breakSystemPackages));
 
-        // Homebrew Python 3.12+ PEP 668 guard: ONLY retry with `--break-system-packages` for isolated `--target` dir!
-        if (
-          !installRes.ok &&
-          this.stillAllowedToContinue(mod.id, gen) &&
-          installArgs.includes('--target') &&
-          isPep668ExternallyManagedError(`${installRes.stderr}\n${installRes.stdout}`)
-        ) {
-          this.appendBridgeLog(
-            mod.id,
-            '[pip] 检测到 PEP 668 保护，已针对隔离目录重试安装（零污染系统 Python）',
-            sessionToken
-          );
-          const pep668RetryArgs = [
-            ...py.prefixArgs,
-            '-s',
-            '-m',
-            'pip',
-            'install',
-            '--break-system-packages',
-            '--upgrade',
-            '--prefer-binary',
-            '--target',
-            stagingDepsDir,
-            '--no-warn-script-location',
-            ...pipPkgs,
-          ];
-          installRes = await runPipInstall(pep668RetryArgs);
+          // Homebrew Python 3.12+ PEP 668 guard: ONLY retry with `--break-system-packages` for isolated `--target` dir!
+          if (
+            !installRes.ok &&
+            !breakSystemPackages &&
+            this.stillAllowedToContinue(mod.id, gen) &&
+            isPep668ExternallyManagedError(`${installRes.stderr}\n${installRes.stdout}`)
+          ) {
+            this.appendBridgeLog(
+              mod.id,
+              '[pip] 检测到 PEP 668 保护，已针对隔离目录重试安装（零污染系统 Python）',
+              sessionToken
+            );
+            breakSystemPackages = true;
+            installRes = await runPipInstall(buildInstallArgs(indexUrl, true));
+          }
+          if (
+            installRes.ok ||
+            !this.stillAllowedToContinue(mod.id, gen) ||
+            /No module named ['"]?pip/i.test(`${installRes.stderr}\n${installRes.stdout}`)
+          ) {
+            break;
+          }
         }
 
         if (!this.stillAllowedToContinue(mod.id, gen)) {
@@ -1519,21 +2220,48 @@ export class ModCompanionBridgeSupervisor {
           } catch {
             // ignore
           }
+          const rawPipErr = `${installRes.stderr}\n${installRes.stdout}`.trim();
           const tail = (installRes.stderr || installRes.stdout)
             .trim()
             .split(/\r?\n/)
             .slice(-2)
             .join(' ')
             .slice(0, 140);
-          this.appendBridgeLog(mod.id, `[pip-error] ${tail}`, sessionToken);
+          const pipHint = /No module named ['"]?pip/i.test(rawPipErr)
+            ? '当前 Python 缺少 pip 模块，请在 Python 安装程序中勾选 pip 或运行 python -m ensurepip'
+            : tail || '请检查网络连接';
+          this.appendBridgeLog(mod.id, `[pip-error] ${tail || pipHint}`, sessionToken);
           this.releaseReservedPortsForMod(mod.id);
+          const reason = describeUnusablePython(rawPipErr);
+          if (reason && this.runtimeMgr && runtimeInfo.resolvedRuntimeSource !== 'managed') {
+            // Look again without this interpreter: another one, Aurune's own copy, or the offer to install it.
+            const unusable = this.unusablePythons.get(mod.id) ?? new Set<string>();
+            this.unusablePythons.set(mod.id, unusable.add(pythonKey(py)));
+            this.appendBridgeLog(mod.id, `[python] ${py.bin} ${reason}，改用其他 Python`);
+            return this.startModBridgeInner(
+              mod,
+              spec,
+              displayName,
+              healthPath,
+              scriptPath,
+              scriptSha256,
+              companionContentSha256,
+              candidatePorts,
+              gen,
+              flightRec,
+              { cmd: py, reason, hint: pipHint }
+            );
+          }
           this.emitStatus({
             modId: mod.id,
+            ...runtimeInfo,
             displayName,
             state: 'error',
             port,
             managed: false,
-            message: `隔离依赖安装失败（未修改旧环境）：${tail || '请检查网络连接'}`,
+            message: `隔离依赖安装失败（未修改旧环境）：${pipHint}`,
+            errorCode: 'pip_install_failed',
+            actionHint: 'retry_bridge',
           });
           return;
         }
@@ -1542,7 +2270,7 @@ export class ModCompanionBridgeSupervisor {
         const postVerify = await execFn(
           py.bin,
           [...py.prefixArgs, '-s', '-c', buildVerifySnippet(stagingDepsDir)],
-          { timeoutMs: 12000, env: { ...pyEnv, PYTHONPATH: `${stagingDepsDir}${path.delimiter}${scriptDir}` }, cwd: scriptDir }
+          { timeoutMs: DEPS_CHECK_TIMEOUT_MS, env: { ...pyEnv, PYTHONPATH: `${stagingDepsDir}${path.delimiter}${scriptDir}` }, cwd: scriptDir }
         );
         if (!postVerify.ok) {
           try {
@@ -1553,11 +2281,14 @@ export class ModCompanionBridgeSupervisor {
           this.releaseReservedPortsForMod(mod.id);
           this.emitStatus({
             modId: mod.id,
+            ...runtimeInfo,
             displayName,
             state: 'error',
             port,
             managed: false,
             message: `隔离依赖验证未通过（模块或锁定版本不符），已保留原环境`,
+            errorCode: 'pip_install_failed',
+            actionHint: 'retry_bridge',
           });
           return;
         }
@@ -1565,6 +2296,10 @@ export class ModCompanionBridgeSupervisor {
         // Atomic swap: move old `_py/<modId>` -> `.bak`, move staging -> `_py/<modId>`, remove `.bak`
         const bakDepsDir = `${depsDir}.bak-${crypto.randomBytes(3).toString('hex')}`;
         try {
+          fs.writeFileSync(
+            path.join(stagingDepsDir, DEPS_PYTHON_STAMP),
+            JSON.stringify({ python: pyAbi, rejected: [...(this.unusablePythons.get(mod.id) ?? [])] })
+          );
           if (fs.existsSync(depsDir)) {
             fs.renameSync(depsDir, bakDepsDir);
           }
@@ -1588,6 +2323,7 @@ export class ModCompanionBridgeSupervisor {
           this.releaseReservedPortsForMod(mod.id);
           this.emitStatus({
             modId: mod.id,
+            ...runtimeInfo,
             displayName,
             state: 'error',
             port,
@@ -1606,6 +2342,7 @@ export class ModCompanionBridgeSupervisor {
 
     this.emitStatus({
       modId: mod.id,
+      ...runtimeInfo,
       displayName,
       state: 'starting',
       port,
@@ -1697,11 +2434,14 @@ export class ModCompanionBridgeSupervisor {
       if (!entry.stopping && this.isCurrentGeneration(mod.id, gen)) {
         this.emitStatus({
           modId: mod.id,
+          ...runtimeInfo,
           displayName,
           state: 'error',
           port,
           managed: false,
           message: `「${displayName}」启动异常：${err.message}`,
+          errorCode: 'process_crashed',
+          actionHint: 'retry_bridge',
         });
       }
     });
@@ -1716,18 +2456,21 @@ export class ModCompanionBridgeSupervisor {
         const lastLog = this.getBridgeLogs(mod.id).slice(-1)[0] || `退出码 ${code ?? 'unknown'}`;
         this.emitStatus({
           modId: mod.id,
+          ...runtimeInfo,
           displayName,
           state: 'error',
           port,
           managed: false,
           message: `「${displayName}」后台进程已意外退出（${lastLog.slice(0, 120)}）`,
+          errorCode: 'process_crashed',
+          actionHint: 'retry_bridge',
         });
       }
     });
 
     // A03: Wait for authenticated health handshake (protocol v2 + modId + instanceId + HMAC-SHA256!)
     const probe = this.hooks.probeHealth ?? probeLoopbackHealth;
-    const deadline = Date.now() + 15000;
+    const deadline = Date.now() + HANDSHAKE_TIMEOUT_MS;
     let lastHandshakeReason = '无响应';
     while (Date.now() < deadline) {
       if (!this.stillAllowedToContinue(mod.id, gen) || entry.stopping) {
@@ -1753,6 +2496,7 @@ export class ModCompanionBridgeSupervisor {
           }
           this.emitStatus({
             modId: mod.id,
+            ...runtimeInfo,
             displayName,
             state: 'running',
             port,
@@ -1774,11 +2518,14 @@ export class ModCompanionBridgeSupervisor {
       await this.stopRunningEntryImmediate(mod.id, { silent: true });
       this.emitStatus({
         modId: mod.id,
+        ...runtimeInfo,
         displayName,
         state: 'error',
         port,
         managed: false,
         message: `「${displayName}」启动校验超时（127.0.0.1:${port}：${lastHandshakeReason}）`,
+        errorCode: 'handshake_timeout',
+        actionHint: 'retry_bridge',
       });
     }
   }
@@ -1787,6 +2534,7 @@ export class ModCompanionBridgeSupervisor {
     modId: string,
     options?: { silent?: boolean; reason?: string }
   ): Promise<void> {
+    this.awaitingRuntime.delete(modId);
     const flight = this.inFlightStarts.get(modId);
     if (flight) {
       this.inFlightStarts.delete(modId);
@@ -1834,7 +2582,8 @@ export class ModCompanionBridgeSupervisor {
     if (
       Boolean(flight) ||
       (prevStatus &&
-        (prevStatus.state === 'installing' ||
+        (prevStatus.state === 'installing_runtime' ||
+          prevStatus.state === 'installing' ||
           prevStatus.state === 'starting' ||
           prevStatus.state === 'running' ||
           prevStatus.state === 'external'))
