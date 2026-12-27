@@ -3852,7 +3852,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     cancelPendingVocalAlignment();
     rt.playHistoryStack = [];
     const snap = await window.meloharbor.queueClear();
-    rt.audioEngine?.pause();
+    const usingMpv =
+      before.settings.audio.hifi?.enabled &&
+      before.hifiStatus?.active &&
+      !before.currentTrack?.trackId.startsWith('mod:');
+    if (!usingMpv) rt.audioEngine?.pause();
     set({
       queueEpoch: snap.queueEpoch,
       queueItems: snap.items,
@@ -3869,6 +3873,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       trueSyncCalibrating: false,
     });
     void rt.preloadStandbyTrigger?.();
+    // Apply the cleared queue immediately, even if the separate MPV command fails.
+    if (usingMpv && before.playing && get().playbackEpoch === before.playbackEpoch) {
+      try {
+        const hifiStatus = await window.meloharbor.hifiCommand('pause');
+        if (get().playbackEpoch === before.playbackEpoch) set({ hifiStatus, playing: false });
+      } catch {
+        get().pushToast('未能暂停 Hi-Fi 播放，请手动暂停', 'warn');
+      }
+    }
     const removed = before.queueItems;
     // Songs streamed by a Mod live only in this window's queue and cannot be put back from here
     const canUndo = removed.length > 0 && !removed.some((q) => q.queueItemId.startsWith('modq_'));
