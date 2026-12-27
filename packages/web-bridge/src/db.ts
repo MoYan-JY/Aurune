@@ -1767,12 +1767,7 @@ export class WebDatabase {
   }
 
   public async deleteSongNote(noteId: string): Promise<void> {
-    const existing = await this.getRow<SongNote>('song_notes', noteId);
-    if (!existing) return;
-    // Always later than the note's last edit, so the deletion wins on other devices.
-    const deletedAt = new Date(Math.max(Date.now(), (Date.parse(existing.updatedAt) || 0) + 1)).toISOString();
-    await this.deleteRow('song_notes', noteId);
-    await this.recordSongNoteTombstone(noteId, deletedAt);
+    await this.applyNoteChange(noteId, { kind: 'delete' });
   }
 
   /** Deleted note ids → deletion time, kept so cloud sync can tell other devices. */
@@ -1780,30 +1775,77 @@ export class WebDatabase {
     return (await this.getKv<Record<string, string>>('sync_note_tombstones')) ?? {};
   }
 
-  private async recordSongNoteTombstone(noteId: string, deletedAt: string): Promise<void> {
-    await this.setKv('sync_note_tombstones', { ...(await this.getSongNoteTombstones()), [noteId]: deletedAt });
-  }
-
   /** Applies a note deletion received from sync unless the note was edited here afterwards. */
   public async applySyncedSongNoteDeletion(noteId: string, deletedAt: string): Promise<void> {
-    const existing = await this.getRow<SongNote>('song_notes', noteId);
-    if (existing && Date.parse(existing.updatedAt) > Date.parse(deletedAt)) return;
-    if (existing) await this.deleteRow('song_notes', noteId);
-    await this.recordSongNoteTombstone(noteId, deletedAt);
+    await this.applyNoteChange(noteId, { kind: 'delete', deletedAt });
   }
 
   /** Applies a new or edited note received from sync unless this device has a newer version or deletion. */
   public async applySyncedSongNote(note: SongNote): Promise<void> {
-    const existing = await this.getRow<SongNote>('song_notes', note.noteId);
-    const incoming = Date.parse(note.updatedAt) || 0;
-    if (existing && (Date.parse(existing.updatedAt) || 0) > incoming) return;
-    const tombstones = await this.getSongNoteTombstones();
-    if (tombstones[note.noteId]) {
-      if (Date.parse(tombstones[note.noteId]) >= incoming) return;
-      const { [note.noteId]: _revived, ...rest } = tombstones;
-      await this.setKv('sync_note_tombstones', rest);
-    }
-    await this.putRow('song_notes', { ...existing, ...note } as unknown as Record<string, unknown>);
+    await this.applyNoteChange(note.noteId, { kind: 'edit', note });
+  }
+
+  // All notes share one tombstone map. Read and change both stores in one transaction
+  // so concurrent syncs (including other tabs) cannot overwrite each other's deletions.
+  private async applyNoteChange(
+    noteId: string,
+    change: { kind: 'delete'; deletedAt?: string } | { kind: 'edit'; note: SongNote }
+  ): Promise<void> {
+    const key = 'sync_note_tombstones';
+    type Tombstones = Record<string, string>;
+    const resolveChange = (existing?: SongNote, tombstones: Tombstones = {}) => {
+      const updated = existing ? Date.parse(existing.updatedAt) || 0 : 0;
+      const previous = tombstones[noteId];
+      const deleted = previous ? Date.parse(previous) : -Infinity;
+      if (change.kind === 'delete') {
+        if (!existing && change.deletedAt === undefined) return;
+        const deletedAt = change.deletedAt ?? new Date(Math.max(Date.now(), updated + 1)).toISOString();
+        const incoming = Date.parse(deletedAt);
+        if (!Number.isFinite(incoming) || (existing && updated > incoming) || deleted >= incoming) return;
+        return { note: null, tombstones: { ...tombstones, [noteId]: deletedAt } };
+      }
+      const incoming = Date.parse(change.note.updatedAt) || 0;
+      if ((existing && updated > incoming) || deleted >= incoming) return;
+      const note = { ...existing, ...change.note };
+      if (!previous) return { note };
+      const { [noteId]: _revived, ...rest } = tombstones;
+      return { note, tombstones: rest };
+    };
+
+    const notes = this.mem.get('song_notes')!;
+    const kv = this.mem.get('kv_settings')!;
+    const mirror = (result: ReturnType<typeof resolveChange>) => {
+      if (!result) return;
+      if (result.note) notes.set(noteId, result.note);
+      else notes.delete(noteId);
+      if (result.tombstones) kv.set(key, { key, value: result.tombstones });
+    };
+    await this.withIdb(
+      (db) => new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(['song_notes', 'kv_settings'], 'readwrite');
+        const store = tx.objectStore('song_notes');
+        const settings = tx.objectStore('kv_settings');
+        const row = store.get(noteId);
+        const saved = settings.get(key);
+        let result: ReturnType<typeof resolveChange>;
+        saved.onsuccess = () => {
+          result = resolveChange(row.result, saved.result?.value);
+          if (!result) return;
+          if (result.note) store.put(result.note);
+          else store.delete(noteId);
+          if (result.tombstones) settings.put({ key, value: result.tombstones });
+        };
+        tx.oncomplete = () => {
+          mirror(result);
+          resolve();
+        };
+        tx.onabort = () => reject(tx.error ?? new Error('IDB note change aborted'));
+      }),
+      () => {
+        const saved = kv.get(key) as { value: Tombstones } | undefined;
+        mirror(resolveChange(notes.get(noteId) as SongNote | undefined, saved?.value));
+      }
+    );
   }
 
   public async exportSongNotesMarkdown(trackId?: string): Promise<string> {
