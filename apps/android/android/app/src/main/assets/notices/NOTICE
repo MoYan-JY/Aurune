@@ -22,7 +22,7 @@ Aurune 依据 GNU General Public License v3.0
 3. 第三方开源组件许可
 --------------------------------------------------------------------------------
 本 Android 安装包运行时集成的全部第三方开源组件均采用与 GPL-3.0 兼容的宽松
-开源协议（MIT / ISC / Apache-2.0），包括 Capacitor、AndroidX、Kotlin、OkHttp、
+开源协议（MIT / ISC / Apache-2.0，字体为 OFL-1.1），包括 Capacitor、AndroidX、Kotlin、OkHttp、
 BouncyCastle、React、Three.js、Zustand 等，其完整清单与许可声明汇总于：
   - THIRD-PARTY-LICENSES.txt  （Aurune Android 原生与前端运行时依赖清单）
 

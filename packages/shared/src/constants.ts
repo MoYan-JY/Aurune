@@ -32,9 +32,9 @@ export const APP_VERSION = 'Beta v3.4.8';
 export const APP_SEMVER = '3.4.8-beta.0';
 export const MAC_APP_VERSION = APP_VERSION;
 export const MAC_APP_SEMVER = APP_SEMVER;
-export const ANDROID_APP_VERSION = 'Beta v2.4.7';
-export const ANDROID_APP_SEMVER = '2.4.7-beta.0';
-export const ANDROID_VERSION_CODE = 20407;
+export const ANDROID_APP_VERSION = 'Beta v2.4.8';
+export const ANDROID_APP_SEMVER = '2.4.8-beta.0';
+export const ANDROID_VERSION_CODE = 20408;
 export const LOCAL_PROTOCOL_SCHEME = 'meloharbor-local';
 
 /**

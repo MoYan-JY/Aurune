@@ -36,7 +36,7 @@
 
 ## 下载安装
 
-当前版本：Windows / 网页 `Beta v3.4.8`，Android `Beta v2.4.7`。
+当前版本：Windows / 网页 `Beta v3.4.8`，Android `Beta v2.4.8`。
 
 | 平台 | 点击下载 | 大小 |
 | --- | --- | ---: |
@@ -44,8 +44,8 @@
 |  | [解压版](https://github.com/MoYan-JY/Aurune/releases/download/v3.4.8-beta.0/Aurune-Beta-v3.4.8-Windows-Portable.zip) | 160.02 MB |
 |  | [单文件便携版](https://github.com/MoYan-JY/Aurune/releases/download/v3.4.8-beta.0/Aurune-Beta-v3.4.8-Portable.exe) | 117.72 MB |
 |  | [精简版 Lite](https://github.com/MoYan-JY/Aurune/releases/download/v3.4.8-beta.0/Aurune-Lite-Beta-v3.4.8.exe) | 3.11 MB |
-| **Android** | [直装版](https://github.com/MoYan-JY/Aurune/releases/download/v3.4.7-beta.0/Aurune-Android-Beta-v2.4.7-direct-arm64-v8a.apk)（推荐） | 12.43 MB |
-|  | [商店版](https://github.com/MoYan-JY/Aurune/releases/download/v3.4.7-beta.0/Aurune-Android-Beta-v2.4.7-store-arm64-v8a.apk) | 12.43 MB |
+| **Android** | [直装版](https://github.com/MoYan-JY/Aurune/releases/download/v3.4.8-beta.0/Aurune-Android-Beta-v2.4.8-direct-arm64-v8a.apk)（推荐） | 15.40 MB |
+|  | [商店版](https://github.com/MoYan-JY/Aurune/releases/download/v3.4.8-beta.0/Aurune-Android-Beta-v2.4.8-store-arm64-v8a.apk) | 15.39 MB |
 | **网页** | [打开就能用](https://moyan-jy.github.io/Aurune/) | — |
 
 - **[GitHub Releases：全部文件与更新说明](https://github.com/MoYan-JY/Aurune/releases/latest)**
@@ -223,7 +223,7 @@ macOS 的构建流程已经写好，但目前没有发布安装包；iOS 版尚�
 
 ## 更新与隐私
 
-- **更新**：Windows 版和 Android 直装版支持应用内更新，条件合适时只下载较小的更新包（本版 Windows 11.36 MB、Android 7.18 MB）。更新信息要通过 Ed25519 签名验证，下载的文件要通过 SHA-256 校验。
+- **更新**：Windows 版和 Android 直装版支持应用内更新，条件合适时只下载较小的更新包（本版 Windows 11.36 MB、Android 10.13 MB）。更新信息要通过 Ed25519 签名验证，下载的文件要通过 SHA-256 校验。
 - **下载线路**：依次尝试自建镜像、国内代理、Cloudflare 和 GitHub。
 - **数据**：曲库、笔记和听歌记录保存在本机，项目中没有接入统计或广告 SDK。
 - **联网**：搜索在线内容、匹配歌词和封面、查询天气、检查更新等功能会访问对应的服务。天气定位默认关闭。
