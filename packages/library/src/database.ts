@@ -3530,8 +3530,9 @@ export class LibraryDatabase {
     const { playlistId, updatedAt } = remote;
     const existing = this.getPlaylistById(playlistId);
     if (existing && existing.kind !== 'custom') return false;
-    const deletedAt = this.findTombstoneDeletedAt('playlist', [`id:${playlistId}`]) ?? existing?.deletedAt;
-    if (isNewer(existing?.updatedAt, updatedAt) || isNewer(deletedAt, updatedAt)) return false;
+    const deletedAt = this.findTombstoneDeletedAt('playlist', [`id:${playlistId}`]);
+    if (isNewer(existing?.updatedAt, updatedAt) || isNewer(existing?.deletedAt, updatedAt)) return false;
+    if (isNewer(deletedAt, updatedAt)) return false;
 
     if (existing?.deletedAt) this.restorePlaylist(playlistId);
     this.clearTombstones('playlist', [`id:${playlistId}`]);
@@ -3569,11 +3570,7 @@ export class LibraryDatabase {
    * tracks stay in this device's library. Returns false if the playlist was edited here afterwards.
    */
   public applySyncedPlaylistDeletion(playlistId: string, deletedAt: string): boolean {
-    const existing = this.getPlaylistById(playlistId);
-    if (existing && (existing.kind !== 'custom' || isNewer(existing.updatedAt, deletedAt))) return false;
-    this.db.prepare('UPDATE playlists SET deleted_at = ? WHERE playlist_id = ?').run(deletedAt, playlistId);
-    this.recordTombstones('playlist', [`id:${playlistId}`], deletedAt);
-    return true;
+    return this.applySyncDeletion('playlist', playlistId, deletedAt);
   }
 
   /** Applies a note received from sync. Returns false if it was deleted or edited here more recently. */
@@ -3591,10 +3588,35 @@ export class LibraryDatabase {
   }
 
   public applySyncedSongNoteDeletion(noteId: string, deletedAt: string): boolean {
-    if (isNewer(this.getSongNoteUpdatedAt(noteId), deletedAt)) return false;
-    this.db.prepare('DELETE FROM song_notes WHERE note_id = ?').run(noteId);
-    this.recordTombstones('song_note', [`id:${noteId}`], deletedAt);
-    return true;
+    return this.applySyncDeletion('song_note', noteId, deletedAt);
+  }
+
+  private applySyncDeletion(entity: 'playlist' | 'song_note', id: string, deletedAt: string): boolean {
+    // Another deletion may have arrived since the sync snapshot, even if the row is gone.
+    const incoming = Date.parse(deletedAt);
+    if (!Number.isFinite(incoming)) return false;
+    let committed = false;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const keys = [`id:${id}`];
+      const previous = this.findTombstoneDeletedAt(entity, keys);
+      if (previous && Date.parse(previous) >= incoming) return false;
+      if (entity === 'playlist') {
+        const existing = this.getPlaylistById(id);
+        if (existing && (existing.kind !== 'custom' || isNewer(existing.updatedAt, deletedAt))) return false;
+        if (isNewer(existing?.deletedAt, deletedAt)) return false;
+        this.db.prepare('UPDATE playlists SET deleted_at = ? WHERE playlist_id = ?').run(deletedAt, id);
+      } else {
+        if (isNewer(this.getSongNoteUpdatedAt(id), deletedAt)) return false;
+        this.db.prepare('DELETE FROM song_notes WHERE note_id = ?').run(id);
+      }
+      this.recordTombstones(entity, keys, deletedAt);
+      this.db.exec('COMMIT');
+      committed = true;
+      return true;
+    } finally {
+      if (!committed) this.db.exec('ROLLBACK');
+    }
   }
 
   /** Deletions that other devices still need to hear about. */

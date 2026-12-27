@@ -13,11 +13,11 @@ import {
   reconcileSyncRecords,
   type SyncRecord,
 } from '../../packages/sync-protocol/src/index.js';
-import { applySyncOutcome, buildLocalSyncRecords } from '../../apps/core-service/src/sync-records.js';
+import { applyPulledSyncRecords, applySyncOutcome, buildLocalSyncRecords } from '../../apps/core-service/src/sync-records.js';
 import { StageGatewayServer } from '../../apps/core-service/src/stage-server.js';
 import { createAuruneWebServer } from '../../apps/web-server/src/server.js';
 import { NeteaseMusicProvider } from '../../packages/providers/src/index.js';
-import { WebBridge } from '@meloharbor/web-bridge';
+import { WebBridge, WebDatabase } from '@meloharbor/web-bridge';
 import { buildModWorkerBootstrapSource } from '../../packages/mod-runtime/src/index.js';
 
 // `ws` is a dependency of core-service, not of the workspace root
@@ -234,6 +234,83 @@ describe('M47 deletions sync', () => {
     expect(db.listSyncDeletions()).toEqual([]);
     db.permanentlyDeletePlaylist('netease_pl_1');
     expect(db.listSyncDeletions()).toEqual([]);
+  });
+});
+
+describe('M47 out-of-order sync deletions', () => {
+  const first = '2025-01-01T00:00:00.000Z';
+  const stale = '2025-01-02T00:00:00.000Z';
+  const latest = '2025-01-03T00:00:00.000Z';
+  const sameInstant = '2025-01-03T08:00:00.000+08:00';
+  const newer = '2025-01-04T00:00:00.000Z';
+  const note = {
+    noteId: 'n1', trackId: 't0', timestampSec: 1, lyricExcerpt: '', content: 'hello', createdAt: first,
+  };
+
+  it.each(['desktop', 'web'])('keeps the latest note deletion until a newer edit on %s', async (platform) => {
+    const db = platform === 'desktop' ? makeDb('t0') : new WebDatabase();
+    const tombstones = () => db instanceof WebDatabase
+      ? db.getSongNoteTombstones()
+      : Object.fromEntries(db.listSyncDeletions().map((d) => [d.id, d.deletedAt]));
+    for (const time of [first, latest, latest, sameInstant, first]) {
+      await db.applySyncedSongNoteDeletion('n1', time);
+    }
+    expect(await tombstones()).toEqual({ n1: latest });
+    for (const updatedAt of [stale, sameInstant]) {
+      await db.applySyncedSongNote({ ...note, updatedAt });
+      expect(await db.listSongNotes()).toEqual([]);
+    }
+    await db.applySyncedSongNote({ ...note, updatedAt: newer });
+    await db.applySyncedSongNoteDeletion('n1', latest);
+    expect(await db.listSongNotes()).toMatchObject([{ noteId: 'n1', updatedAt: newer }]);
+    expect(await tombstones()).toEqual({});
+  });
+
+  it('rejects a stale edit after a delayed deletion under the legacy note key', () => {
+    const db = makeDb('t0');
+    db.applySyncedSongNoteDeletion('n1', latest);
+    applyPulledSyncRecords(db, [
+      { key: 'song_note:n1', namespace: 'song_note', updatedAt: first, deleted: true, payload: {} },
+      { key: 'note:n1', namespace: 'song_note', updatedAt: stale, payload: note },
+    ]);
+    expect(db.listSongNotes()).toEqual([]);
+    expect(db.listSyncDeletions()).toEqual([{ entity: 'song_note', id: 'n1', deletedAt: latest }]);
+  });
+
+  it('rolls back the playlist deletion if writing the tombstone fails', () => {
+    const db = makeDb();
+    db.applySyncedPlaylist({ playlistId: PL, name: 'mix', description: null, trackIds: [], updatedAt: first });
+    db.db.exec(`CREATE TEMP TRIGGER fail_delete BEFORE INSERT ON deleted_tombstones
+      BEGIN SELECT RAISE(ABORT, 'write failed'); END`);
+    expect(() => db.applySyncedPlaylistDeletion(PL, latest)).toThrow('write failed');
+    expect(db.getPlaylistById(PL)?.deletedAt).toBeNull();
+    expect(db.listSyncDeletions()).toEqual([]);
+  });
+
+  it.each([true, false])('protects a playlist deletion with a local row: %s', (hasRow) => {
+    const db = makeDb();
+    const playlist = { playlistId: PL, name: 'mix', description: null, trackIds: [] };
+    if (hasRow) db.applySyncedPlaylist({ ...playlist, updatedAt: first });
+    for (const time of [stale, latest, latest, sameInstant, first]) {
+      db.applySyncedPlaylistDeletion(PL, time);
+    }
+    expect(db.listSyncDeletions()).toEqual([{ entity: 'playlist', id: PL, deletedAt: latest }]);
+    if (hasRow) expect(db.getPlaylistById(PL)?.deletedAt).toBe(latest);
+    expect(db.applySyncedPlaylist({ ...playlist, updatedAt: stale })).toBe(false);
+    expect(db.applySyncedPlaylist({ ...playlist, updatedAt: newer })).toBe(true);
+    expect(db.applySyncedPlaylistDeletion(PL, latest)).toBe(false);
+    expect(db.getPlaylistById(PL)?.deletedAt).toBeNull();
+    expect(db.listSyncDeletions()).toEqual([]);
+  });
+
+  it('keeps concurrent Web deletions for the same and different notes', async () => {
+    const db = new WebDatabase();
+    await Promise.all([
+      db.applySyncedSongNoteDeletion('n1', latest),
+      db.applySyncedSongNoteDeletion('n2', stale),
+      db.applySyncedSongNoteDeletion('n1', first),
+    ]);
+    expect(await db.getSongNoteTombstones()).toEqual({ n1: latest, n2: stale });
   });
 });
 
