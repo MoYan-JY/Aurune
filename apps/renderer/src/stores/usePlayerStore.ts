@@ -64,6 +64,7 @@ import { AudioCraftEngine } from '../audio/AudioCraftEngine';
 import { beatClockPublisher, playbackClock } from '../audio/playbackClock';
 import { getStageModeEntry } from '../stage/registry';
 import { playerRuntime as rt } from './slices/runtime';
+import { getResumePosition, usesHiFiClock } from './slices/playbackPosition';
 import { flushPendingAudioPersist, flushPendingVisualPersist } from './slices/settingsPersist';
 import {
   PROVIDER_DISPLAY_LABEL,
@@ -881,9 +882,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     });
 
     rt.audioEngine = new AudioCraftEngine(settings.audio, {
-      onTimeUpdate: (pos, dur) => {
+      onTimeUpdate: (enginePos, engineDur) => {
         const state = get();
-        set({ positionSec: pos, durationSec: dur });
+        // A paused WebAudio deck can still tick after switching to MPV.
+        const useHiFi = usesHiFiClock(state);
+        const pos = useHiFi ? state.positionSec : enginePos;
+        const dur = useHiFi ? state.durationSec : engineDur;
+        if (!useHiFi) set({ positionSec: pos, durationSec: dur });
 
         // Broadcast to standalone Desktop Lyrics & Mini Capsule overlays using Acoustic Ear-Time
         const audibleSec = playbackClock.getAudibleTimeSec();
@@ -2166,7 +2171,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
           playback: {
             currentTrackId: st.currentTrack.trackId,
             currentQueueItemId: st.currentQueueItemId,
-            positionSec: rt.audioEngine?.getCurrentTime() ?? st.positionSec,
+            positionSec: getResumePosition(st, rt.audioEngine),
           },
         });
       }
