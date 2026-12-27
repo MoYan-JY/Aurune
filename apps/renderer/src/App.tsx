@@ -17,6 +17,7 @@ import { HomePage } from './pages/HomePage';
 import { LibraryPage } from './pages/LibraryPage';
 import { StagePage } from './pages/StagePage';
 import { PlayerBar } from './components/PlayerBar';
+import { AURUNE_MARK } from './components/auruneMark';
 import { HeaderQuickSearch } from './components/HeaderQuickSearch';
 import { SectionErrorBoundary } from './components/AppErrorBoundary';
 import { ScenePanel } from './components/ScenePanel';
@@ -1645,29 +1646,43 @@ export const App: React.FC = () => {
               onClick={() => navigate('home')}
             >
               <svg width="28" height="28" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-                <circle cx="18" cy="18" r="15.5" stroke="var(--mh-accent)" strokeOpacity="0.22" strokeWidth="0.9" />
-                <circle cx="18" cy="18" r="12.2" stroke="var(--mh-accent)" strokeOpacity="0.14" strokeWidth="0.7" />
+                {AURUNE_MARK.rings.map((ring) => (
+                  <circle
+                    key={ring.r}
+                    cx="18"
+                    cy="18"
+                    r={ring.r}
+                    stroke="var(--mh-accent)"
+                    strokeOpacity={ring.opacity}
+                    strokeWidth={ring.width}
+                  />
+                ))}
                 <path
-                  d="M11,27 L18,8.5 L25,27"
+                  d={AURUNE_MARK.letter.d}
                   stroke="var(--mh-accent)"
-                  strokeWidth="2.35"
+                  strokeWidth={AURUNE_MARK.letter.width}
                   strokeLinecap="butt"
                   strokeLinejoin="miter"
                 />
                 <path
-                  d="M7.5,21.5 C4.6,19.8 6.8,14.5 14.5,11.6"
+                  d={AURUNE_MARK.orbitBack.d}
                   stroke="var(--mh-accent)"
-                  strokeOpacity="0.78"
-                  strokeWidth="1.15"
+                  strokeOpacity={AURUNE_MARK.orbitBack.opacity}
+                  strokeWidth={AURUNE_MARK.orbitBack.width}
                   strokeLinecap="round"
                 />
                 <path
-                  d="M22.5,10.2 C30.2,9.5 31.2,14.4 22.6,19.2 C15.6,23 9.8,23.2 7.5,21.5"
+                  d={AURUNE_MARK.orbitFront.d}
                   stroke="var(--mh-accent)"
-                  strokeWidth="1.65"
+                  strokeWidth={AURUNE_MARK.orbitFront.width}
                   strokeLinecap="round"
                 />
-                <circle cx="23.4" cy="10.2" r="1.55" fill="var(--mh-accent-soft)" />
+                <circle
+                  cx={AURUNE_MARK.star.cx}
+                  cy={AURUNE_MARK.star.cy}
+                  r={AURUNE_MARK.star.r}
+                  fill="var(--mh-accent-soft)"
+                />
               </svg>
               <span
                 className="mh-brand-wordmark"

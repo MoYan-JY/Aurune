@@ -1,6 +1,6 @@
 # Aurune macOS 双架构制作、8 道 CI 门禁与本地离线签名发版指南
 
-> **开源协议**：`GPL-3.0-only` · Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan  
+> **开源协议**：`GPL-3.0-only` · Copyright © 2026 MoYan  
 > **架构原则**：与 Windows / Web / Android 100% 共享 `packages/*`、`apps/core-service` 与 `apps/renderer`；四端独立发版（`manifest-mac.json` + `manifest-mac.sig`，单一正式通道 `channels.stable`），Ed25519 私钥绝对离线，严禁捆绑 FFmpeg / mpv / rubberband 二进制。
 
 ---

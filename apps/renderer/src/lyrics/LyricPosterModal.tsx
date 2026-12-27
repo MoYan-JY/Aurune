@@ -36,6 +36,7 @@ import { MeloGlass } from '../glass/MeloGlass';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { MicroGuideCard } from '../components/MicroGuideCard';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { drawAuruneMark } from '../components/auruneMark';
 import { ensureCustomFontLoadedById } from '../utils/customFontLoader';
 
 const MAX_POSTER_LINES = 20;
@@ -490,22 +491,13 @@ export const LyricPosterModal: React.FC = () => {
         footerY + 32
       );
 
+      // Brand mark + wordmark, right-aligned with the timecode below
       ctx.save();
-      ctx.translate(cardX + cardW - 210, footerY - 18);
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2.6;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      ctx.moveTo(0, 24);
-      ctx.lineTo(12, 2);
-      ctx.lineTo(22, 20);
-      ctx.lineTo(29, 9);
-      ctx.lineTo(38, 24);
-      ctx.stroke();
       ctx.fillStyle = '#f5f5f7';
       ctx.font = '500 19px "Segoe UI Variable Display", sans-serif';
-      ctx.fillText('AURUNE', 48, 21);
+      const wordmarkX = cardX + cardW - 48 - ctx.measureText('AURUNE').width;
+      ctx.fillText('AURUNE', wordmarkX, footerY + 3);
+      drawAuruneMark(ctx, wordmarkX - 52, footerY - 25, 42);
       ctx.restore();
 
       // Bottom-right subtle selected lyric timecode range (aligned symmetrically with artist·album)

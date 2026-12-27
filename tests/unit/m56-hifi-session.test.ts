@@ -73,7 +73,7 @@ async function start() {
       return settings;
     },
   };
-  const element = { dataset: {}, classList: { add: () => undefined }, style: { setProperty: () => undefined }, setAttribute: () => undefined };
+  const element = { dataset: {}, classList: { add: () => undefined, remove: () => undefined }, style: { setProperty: () => undefined }, setAttribute: () => undefined };
   vi.stubGlobal('document', {
     hidden: false, addEventListener: () => undefined, getElementById: () => null, querySelector: () => null, documentElement: element, body: element,
   });
